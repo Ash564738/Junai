@@ -1,7 +1,7 @@
 // src/app/api/sheet-images/route.ts
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { buildContentKey, normalizeKey } from "@/lib/content-key";
+import { buildContentKey, buildStableKey, normalizeKey } from "@/lib/content-key";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -66,7 +66,11 @@ export async function POST(req: NextRequest) {
 
     const derivedContentKey =
       toText(row.contentKey) || buildContentKey(row.sheetName, row.sheetRow);
-
+    const stableKey = buildStableKey(row.sheetName, incomingTitle, row.author || null);
+    let existing = await prisma.content.findUnique({
+      where: { stableKey },
+      select: { id: true, title: true, imageUrl: true, sourceImageUrl: true }
+    });
     let existing:
       | {
           id: string;
@@ -105,8 +109,17 @@ export async function POST(req: NextRequest) {
     }
 
     if (!existing) {
-      skipped += 1;
-      continue;
+      const derivedContentKey = toText(row.contentKey) || buildContentKey(row.sheetName, row.sheetRow);
+      existing = await prisma.content.findUnique({
+        where: { contentKey: derivedContentKey },
+        select: { id: true, title: true, imageUrl: true, sourceImageUrl: true }
+      });
+    }
+    if (!existing) {
+      existing = await prisma.content.findFirst({
+        where: { sheetName: row.sheetName, sheetRow: row.sheetRow, title: incomingTitle },
+        select: { id: true, title: true, imageUrl: true, sourceImageUrl: true }
+      });
     }
 
     if (usedFallback && normalizeKey(existing.title) !== normalizeKey(incomingTitle)) {
@@ -131,6 +144,8 @@ export async function POST(req: NextRequest) {
         sourceImageUrl: incomingSourceImageUrl,
         imageUrl: incomingFinalImageUrl,
         sheetRow: row.sheetRow,
+        stableKey: stableKey, // đảm bảo stableKey luôn đúng
+        contentKey: toText(row.contentKey) || buildContentKey(row.sheetName, row.sheetRow),
       },
     });
 

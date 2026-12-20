@@ -8,7 +8,7 @@ import {
   type SheetName,
   type ContentType,
 } from "./sheet-mapping";
-import { buildContentKey, buildSourceKey, normalizeKey } from "./content-key";
+import { buildContentKey, buildStableKey, normalizeKey } from "./content-key";
 
 const SPREADSHEET_ID =
   process.env.GOOGLE_SPREADSHEET_ID ??
@@ -324,8 +324,8 @@ export async function syncSheetBatch(
   for (let i = 0; i < batchRows.length; i++) {
     const row = batchRows[i];
     const sheetRow = dataStartRowIndex + batchStart + i + 1;
-    const sourceKey = buildSourceKey(sheetName, sheetRow);
     const contentKey = buildContentKey(sheetName, sheetRow);
+
 
     const title = getCell(headers, row, mapping.titleCols);
     if (!title) {
@@ -353,6 +353,9 @@ export async function syncSheetBatch(
     const whereToAccess = getCell(headers, row, mapping.accessCols);
 
     const specialData: Record<string, string | null> = {};
+    const author = specialData.author || null;
+    const stableKey = buildStableKey(sheetName, title, author);
+
     for (const [field, candidates] of Object.entries(mapping.specialCols)) {
       specialData[field] = getCell(headers, row, candidates);
     }
@@ -374,10 +377,10 @@ export async function syncSheetBatch(
     const finalSourceImageUrl = sourceImageUrl ?? existing?.sourceImageUrl ?? null;
 
     await prisma.content.upsert({
-      where: { contentKey },
+      where: { stableKey },
       create: {
+        stableKey,
         contentKey,
-        sourceKey,
         sheetName,
         sheetRow,
         type: mapping.type as ContentType,
@@ -394,7 +397,7 @@ export async function syncSheetBatch(
         ...specialData,
       },
       update: {
-        sourceKey,
+        contentKey,
         sheetName,
         sheetRow,
         type: mapping.type as ContentType,

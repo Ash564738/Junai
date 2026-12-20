@@ -10,15 +10,16 @@ datasource db {
 
 model Content {
   id             String   @id @default(cuid())
+  stableKey      String   @unique
   contentKey     String   @unique
-  sourceKey      String?  @db.Text
+
   sheetName      String
   sheetRow       Int
 
   type           String
   title          String
-  imageUrl       String?
-  sourceImageUrl String?
+  imageUrl       String?   // ảnh cuối cùng (Cloudinary)
+  sourceImageUrl String?   // ảnh gốc từ sheet
 
   author         String?
   doujinshiTitle String?
@@ -45,7 +46,8 @@ model Content {
   @@index([type])
   @@index([title])
   @@index([sheetName])
-  @@index([sourceKey])
+  @@index([contentKey])
+  @@index([stableKey])
 }
 
 model Review {
