@@ -1,4 +1,4 @@
-// src/lib/sync-sheets.ts
+﻿// src/lib/sync-sheets.ts
 import { google } from "googleapis";
 import prisma from "./prisma";
 import {
@@ -9,6 +9,7 @@ import {
   type ContentType,
 } from "./sheet-mapping";
 import { buildContentKey, buildStableKey, normalizeKey } from "./content-key";
+import { deleteCloudinaryImage, isCloudinaryImageUrl, uploadImageFromUrl } from "./image-uploader";
 
 const SPREADSHEET_ID =
   process.env.GOOGLE_SPREADSHEET_ID ??
@@ -152,6 +153,17 @@ function findHeaderIndex(headers: string[], candidates: string[]): number {
   return -1;
 }
 
+function columnLetter(index: number): string {
+  let value = index + 1;
+  let result = "";
+  while (value > 0) {
+    const remainder = (value - 1) % 26;
+    result = String.fromCharCode(65 + remainder) + result;
+    value = Math.floor((value - 1) / 26);
+  }
+  return result;
+}
+
 function getCell(
   headers: string[],
   row: string[],
@@ -167,7 +179,7 @@ function getCell(
 function parseMultiValue(value: string | null): string[] {
   if (!value) return [];
   return value
-    .split(/[\n,;|、]+/g)
+    .split(/[\n,;|ã€]+/g)
     .map((s) => s.trim())
     .filter(Boolean);
 }
@@ -217,22 +229,113 @@ function resolveFinalImageUrl(params: {
   existingImageUrl?: string | null;
   existingSourceImageUrl?: string | null;
   sourceImageUrl: string | null;
+  uploadedImageUrl?: string | null;
 }): string | null {
-  const { existingImageUrl, existingSourceImageUrl, sourceImageUrl } = params;
+  const { existingImageUrl, existingSourceImageUrl, sourceImageUrl, uploadedImageUrl } = params;
 
   if (!sourceImageUrl) {
     return existingImageUrl ?? null;
   }
 
-  if (!existingImageUrl) {
-    return sourceImageUrl;
+  if (existingSourceImageUrl === sourceImageUrl) {
+    return uploadedImageUrl ?? existingImageUrl ?? sourceImageUrl;
   }
 
-  if (existingImageUrl === existingSourceImageUrl) {
-    return sourceImageUrl;
+  return uploadedImageUrl ?? sourceImageUrl;
+}
+
+async function syncContentRow(params: {
+  sheetName: SheetName;
+  mapping: (typeof SHEET_MAPPING)[SheetName];
+  headers: string[];
+  row: string[];
+  sheetRow: number;
+}): Promise<boolean> {
+  const { sheetName, mapping, headers, row, sheetRow } = params;
+  const title = getCell(headers, row, mapping.titleCols);
+  const sheetRecordId = getCell(headers, row, ["record_id", "Record ID", "record id"]);
+  if (!title) return false;
+
+  const contentKey = buildContentKey(sheetName, sheetRow);
+  const specialData: Record<string, string | null> = {};
+  for (const [field, candidates] of Object.entries(mapping.specialCols)) {
+    specialData[field] = getCell(headers, row, candidates);
+  }
+  const author = specialData.author || null;
+  const stableKey = buildStableKey(sheetName, title, author);
+  const sourceImageUrl = normalizeImageSource(getCell(headers, row, mapping.imageCols));
+
+  const select = { id: true, sheetRecordId: true, stableKey: true, title: true, author: true, imageUrl: true, sourceImageUrl: true } as const;
+  let existing = sheetRecordId
+    ? await prisma.content.findUnique({ where: { sheetRecordId }, select })
+    : null;
+  if (!existing) {
+    const sameKey = await prisma.content.findMany({ where: { sheetName, stableKey }, select, take: 2 });
+    if (sameKey.length === 1 && (!sameKey[0].sheetRecordId || sameKey[0].sheetRecordId === sheetRecordId)) {
+      existing = sameKey[0];
+    }
+  }
+  // A source URL can safely bridge title/author edits if it uniquely identifies
+  // one row in this sheet. Position alone is intentionally never an identity.
+  if (!existing && sourceImageUrl) {
+    const sameSource = await prisma.content.findMany({ where: { sheetName, sourceImageUrl }, select, take: 2 });
+    if (sameSource.length === 1 && (!sameSource[0].sheetRecordId || sameSource[0].sheetRecordId === sheetRecordId)) {
+      existing = sameSource[0];
+    }
   }
 
-  return existingImageUrl;
+  let uploadedImageUrl: string | null = null;
+  const imageIdentity = sheetRecordId ?? existing?.id ?? stableKey;
+  const shouldUpload = Boolean(sourceImageUrl && (
+    sourceImageUrl !== existing?.sourceImageUrl || (existing?.imageUrl && !isCloudinaryImageUrl(existing.imageUrl))
+  ));
+  if (sourceImageUrl && shouldUpload) {
+    try {
+      uploadedImageUrl = await uploadImageFromUrl(sourceImageUrl, imageIdentity);
+    } catch (error) {
+      console.error(`[junai-sync][${sheetName}#${sheetRow}] cover upload failed`, error);
+    }
+  }
+  const imageUrl = resolveFinalImageUrl({
+    existingImageUrl: existing?.imageUrl,
+    existingSourceImageUrl: existing?.sourceImageUrl,
+    sourceImageUrl,
+    uploadedImageUrl,
+  });
+
+  const data = {
+    ...(sheetRecordId ? { sheetRecordId } : {}),
+    stableKey,
+    contentKey,
+    sheetName,
+    sheetRow,
+    type: mapping.type as ContentType,
+    title,
+    imageUrl,
+    sourceImageUrl: sourceImageUrl ?? existing?.sourceImageUrl ?? null,
+    purityTags: parseMultiValue(getCell(headers, row, COMMON_COLS.purityTags)),
+    status: getCell(headers, row, COMMON_COLS.status),
+    noteTags: parseMultiValue(getCell(headers, row, COMMON_COLS.noteTags)),
+    warningTags: parseMultiValue(getCell(headers, row, COMMON_COLS.warningTags)),
+    genres: parseMultiValue(getCell(headers, row, mapping.genreCols)),
+    summary: getCell(headers, row, COMMON_COLS.summary),
+    whereToAccess: getCell(headers, row, mapping.accessCols),
+    ...specialData,
+  };
+
+  if (existing) {
+    await prisma.content.update({ where: { id: existing.id }, data });
+  } else {
+    await prisma.content.create({ data });
+  }
+  if (existing?.sourceImageUrl !== sourceImageUrl && existing?.imageUrl && existing.imageUrl !== imageUrl) {
+    try {
+      await deleteCloudinaryImage(existing.imageUrl);
+    } catch (error) {
+      console.error(`[junai-sync][${sheetName}#${sheetRow}] previous Cloudinary cover cleanup failed`, error);
+    }
+  }
+  return true;
 }
 
 async function getSheetsClient() {
@@ -324,98 +427,10 @@ export async function syncSheetBatch(
   for (let i = 0; i < batchRows.length; i++) {
     const row = batchRows[i];
     const sheetRow = dataStartRowIndex + batchStart + i + 1;
-    const contentKey = buildContentKey(sheetName, sheetRow);
-
-
-    const title = getCell(headers, row, mapping.titleCols);
-    if (!title) {
-      skippedRows += 1;
-      if (skippedRows <= 5) {
-        log(scope, "skip missing title", {
-          sheetRow,
-          rowPreview: row.slice(0, 12),
-        });
-      }
-      continue;
-    }
-
     processedRows += 1;
-
-    const rawImage = getCell(headers, row, mapping.imageCols);
-    const sourceImageUrl = normalizeImageSource(rawImage);
-
-    const purityTags = parseMultiValue(getCell(headers, row, COMMON_COLS.purityTags));
-    const status = getCell(headers, row, COMMON_COLS.status);
-    const noteTags = parseMultiValue(getCell(headers, row, COMMON_COLS.noteTags));
-    const warningTags = parseMultiValue(getCell(headers, row, COMMON_COLS.warningTags));
-    const summary = getCell(headers, row, COMMON_COLS.summary);
-    const genres = parseMultiValue(getCell(headers, row, mapping.genreCols));
-    const whereToAccess = getCell(headers, row, mapping.accessCols);
-
-    const specialData: Record<string, string | null> = {};
-    const author = specialData.author || null;
-    const stableKey = buildStableKey(sheetName, title, author);
-
-    for (const [field, candidates] of Object.entries(mapping.specialCols)) {
-      specialData[field] = getCell(headers, row, candidates);
-    }
-
-    const existing = await prisma.content.findUnique({
-      where: { contentKey },
-      select: {
-        imageUrl: true,
-        sourceImageUrl: true,
-      },
-    });
-
-    const finalImageUrl = resolveFinalImageUrl({
-      existingImageUrl: existing?.imageUrl ?? null,
-      existingSourceImageUrl: existing?.sourceImageUrl ?? null,
-      sourceImageUrl,
-    });
-
-    const finalSourceImageUrl = sourceImageUrl ?? existing?.sourceImageUrl ?? null;
-
-    await prisma.content.upsert({
-      where: { stableKey },
-      create: {
-        stableKey,
-        contentKey,
-        sheetName,
-        sheetRow,
-        type: mapping.type as ContentType,
-        title,
-        imageUrl: finalImageUrl,
-        sourceImageUrl: finalSourceImageUrl,
-        purityTags,
-        status,
-        noteTags,
-        warningTags,
-        genres,
-        summary,
-        whereToAccess,
-        ...specialData,
-      },
-      update: {
-        contentKey,
-        sheetName,
-        sheetRow,
-        type: mapping.type as ContentType,
-        title,
-        imageUrl: finalImageUrl,
-        sourceImageUrl: finalSourceImageUrl,
-        purityTags,
-        status,
-        noteTags,
-        warningTags,
-        genres,
-        summary,
-        whereToAccess,
-        ...specialData,
-      },
-    });
-
-    savedRows += 1;
+    const saved = await syncContentRow({ sheetName, mapping, headers, row, sheetRow });
+    if (saved) savedRows += 1;
+    else skippedRows += 1;
   }
 
   const done = end >= totalRows;
@@ -443,6 +458,55 @@ export async function syncSheetBatch(
     savedRows,
     skippedRows,
   };
+}
+
+export async function syncSheetRecords(sheetName: SheetName, recordIds: string[]) {
+  const mapping = SHEET_MAPPING[sheetName];
+  if (!mapping) throw new Error(`Unknown sheet: ${sheetName}`);
+  const wanted = new Set(recordIds.map((id) => id.trim()).filter(Boolean));
+  if (!wanted.size) return { sheetName, requested: 0, saved: 0, missing: 0 };
+
+  const sheets = await getSheetsClient();
+  const headerResponse = await sheets.spreadsheets.values.get({
+    spreadsheetId: SPREADSHEET_ID,
+    range: `${escapeSheetName(sheetName)}!A1:ZZ10`,
+    valueRenderOption: "FORMULA",
+    dateTimeRenderOption: "FORMATTED_STRING",
+  });
+  const headRows = headerResponse.data.values ?? [];
+  if (!headRows.length) return { sheetName, requested: wanted.size, saved: 0, missing: wanted.size };
+  const { headers, dataStartRowNumber } = detectHeaderRow(headRows, mapping, sheetName);
+  const recordIdIndex = findHeaderIndex(headers, ["record_id", "Record ID", "record id"]);
+  if (recordIdIndex < 0) throw new Error(`Missing record_id column in sheet ${sheetName}`);
+
+  const recordIdColumn = columnLetter(recordIdIndex);
+  const idResponse = await sheets.spreadsheets.values.get({
+    spreadsheetId: SPREADSHEET_ID,
+    range: `${escapeSheetName(sheetName)}!${recordIdColumn}${dataStartRowNumber}:${recordIdColumn}`,
+    valueRenderOption: "UNFORMATTED_VALUE",
+  });
+  const rowById = new Map<string, number>();
+  for (const [offset, row] of (idResponse.data.values ?? []).entries()) {
+    const id = String(row?.[0] ?? "").trim();
+    if (wanted.has(id)) rowById.set(id, dataStartRowNumber + offset);
+  }
+
+  if (!rowById.size) return { sheetName, requested: wanted.size, saved: 0, missing: wanted.size };
+  const foundEntries = [...rowById.entries()];
+  const ranges = foundEntries.map(([, physicalRow]) => `${escapeSheetName(sheetName)}!A${physicalRow}:ZZ${physicalRow}`);
+  const rowResponse = await sheets.spreadsheets.values.batchGet({
+    spreadsheetId: SPREADSHEET_ID,
+    ranges,
+    valueRenderOption: "FORMULA",
+    dateTimeRenderOption: "FORMATTED_STRING",
+  });
+  let saved = 0;
+  for (let index = 0; index < foundEntries.length; index++) {
+    const [, sheetRow] = foundEntries[index];
+    const row = rowResponse.data.valueRanges?.[index]?.values?.[0] ?? [];
+    if (await syncContentRow({ sheetName, mapping, headers, row, sheetRow })) saved++;
+  }
+  return { sheetName, requested: wanted.size, saved, missing: wanted.size - rowById.size };
 }
 
 export async function syncWorkbookChunk(

@@ -6,7 +6,9 @@
     "dev": "next dev",
     "build": "prisma generate && next build",
     "postinstall": "prisma generate",
-    "start": "next start"
+    "start": "next start",
+    "db:migrate:deploy": "prisma migrate deploy",
+    "db:backfill-stable-keys": "tsx scripts/backfill-stable-keys.ts"
   },
   "dependencies": {
     "@prisma/adapter-pg": "^7.8.0",
@@ -14,7 +16,7 @@
     "@supabase/ssr": "^0.12.0",
     "@supabase/supabase-js": "^2.108.1",
     "class-variance-authority": "^0.7.1",
-    "cloudinary": "^2.10.0",
+    "cloudinary": "^2.12.1",
     "clsx": "^2.1.1",
     "googleapis": "^173.0.0",
     "lucide-react": "^1.17.0",
@@ -37,6 +39,7 @@
     "eslint": "^9",
     "eslint-config-next": "16.2.9",
     "tailwindcss": "^4",
+    "tsx": "^4.23.18",
     "typescript": "^5"
   }
 }

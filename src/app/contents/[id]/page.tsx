@@ -4,6 +4,7 @@ import Link from "next/link";
 import prisma from "@/lib/prisma";
 import { CONTENT_TYPE_LABELS, badgeClass } from "@/components/content-browser";
 import { purityTagStyle, statusClass } from "@/lib/tag-colors";
+import { CommunityPanel } from "@/components/community-panel";
 
 export const dynamic = "force-dynamic";
 
@@ -155,9 +156,7 @@ export default async function ContentDetailPage({
         </div>
       </article>
 
-      <div className="rounded-2xl border border-zinc-200 bg-zinc-50 p-6 text-center text-sm text-zinc-500">
-        Phần review, bình luận và chat sẽ gắn vào đây sau khi bật auth.
-      </div>
+      <CommunityPanel contentId={item.id} />
     </div>
   );
 }
