@@ -100,6 +100,8 @@ test("repeated ambiguous rows reuse a review identity without treating row posit
 test("Apps Script contains no spreadsheet write operations and row images are scoped by source row", () => {
   const script = readFileSync(new URL("../Code.gs", import.meta.url), "utf8");
   assert.doesNotMatch(script, /\.(setValue|setValues|clear|appendRow|insertRow|deleteRow|sort|protect|setFormula|batchUpdate)\s*\(/i);
+  assert.doesNotMatch(script, /SpreadsheetApp\.getUi\s*\(/);
+  assert.match(script, /function configureJunaiSync\(productionOrigin, cronSecret\)/);
   assert.match(script, /sourceRow:\s*firstRow\s*\+\s*index/);
   assert.match(script, /rowFingerprint:\s*buildJunaiRowFingerprint_/);
   assert.match(readFileSync(new URL("../src/lib/sync-sheets.ts", import.meta.url), "utf8"), /spreadsheets\.readonly/);

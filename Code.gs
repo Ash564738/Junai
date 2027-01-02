@@ -1,7 +1,7 @@
 /**
  * Junai read-only Google Sheets sync.
  * Reads sheet cells and formulas only. Never edits, inserts, protects, or clears sheet data.
- * Run configureJunaiSyncFromPrompt() once, then setupJunaiSync() once.
+ * Set JUNAI_VERCEL_ORIGIN and JUNAI_CRON_SECRET in Script Properties, then run configureJunaiSync() and setupJunaiSync().
  */
 const JUNAI_SHEETS = [
   "Truyện chữ", "Manga", "Manhwa", "Manhua", "Truyện tranh BL",
@@ -10,16 +10,21 @@ const JUNAI_SHEETS = [
 const JUNAI_CURSOR_KEY = "JUNAI_SYNC_CURSOR";
 const JUNAI_ORIGIN_KEY = "JUNAI_VERCEL_ORIGIN";
 const JUNAI_SECRET_KEY = "JUNAI_CRON_SECRET";
+const JUNAI_SPREADSHEET_ID_KEY = "JUNAI_SPREADSHEET_ID";
 const JUNAI_BATCH_SIZE = 100;
 const JUNAI_FIRST_DATA_ROW = 4;
 const JUNAI_HEADER_ROW = 3;
 
 function configureJunaiSync(productionOrigin, cronSecret) {
-  if (arguments.length === 0) return configureJunaiSyncFromPrompt();
+  if (arguments.length === 0) {
+    getJunaiConfig_();
+    getJunaiSpreadsheet_();
+    return { configured: true };
+  }
   const origin = String(productionOrigin || "").trim().replace(/\/$/, "");
   const secret = String(cronSecret || "").trim();
   if (!origin.startsWith("https://") || !secret) {
-    throw new Error("Enter the deployed HTTPS origin and Vercel CRON_SECRET in the configuration prompts.");
+    throw new Error("Pass the deployed HTTPS origin and CRON_SECRET to configureJunaiSync(origin, secret), or set both Script Properties manually. This function does not open a spreadsheet UI.");
   }
   PropertiesService.getScriptProperties().setProperties({
     [JUNAI_ORIGIN_KEY]: origin,
@@ -27,32 +32,9 @@ function configureJunaiSync(productionOrigin, cronSecret) {
   });
 }
 
-function configureJunaiSyncFromPrompt() {
-  const ui = SpreadsheetApp.getUi();
-  const originPrompt = ui.prompt(
-    "Junai Sheets sync",
-    "Enter the deployed HTTPS origin (for example, https://junai-eight.vercel.app).",
-    ui.ButtonSet.OK_CANCEL,
-  );
-  if (originPrompt.getSelectedButton() !== ui.Button.OK) return;
-
-  const secretPrompt = ui.prompt(
-    "Junai Sheets sync",
-    "Enter the Vercel CRON_SECRET. It will be stored in Script Properties, not in this source file.",
-    ui.ButtonSet.OK_CANCEL,
-  );
-  if (secretPrompt.getSelectedButton() !== ui.Button.OK) return;
-
-  const origin = originPrompt.getResponseText().trim();
-  const secret = secretPrompt.getResponseText().trim();
-  if (!origin || !secret) throw new Error("Both the deployed HTTPS origin and CRON_SECRET are required.");
-  configureJunaiSync(origin, secret);
-  ui.alert("Junai sync configuration saved.");
-}
-
 function setupJunaiSync() {
   getJunaiConfig_();
-  const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+  const spreadsheet = getJunaiSpreadsheet_();
   for (const trigger of ScriptApp.getProjectTriggers()) {
     if (["handleJunaiEdit", "handleJunaiChange", "continueJunaiSync", "hourlyJunaiSync"].includes(trigger.getHandlerFunction())) {
       ScriptApp.deleteTrigger(trigger);
@@ -64,6 +46,19 @@ function setupJunaiSync() {
   ScriptApp.newTrigger("hourlyJunaiSync").timeBased().everyHours(1).create();
   PropertiesService.getScriptProperties().deleteProperty(JUNAI_CURSOR_KEY);
   return continueJunaiSync();
+}
+
+function pauseJunaiSync() {
+  const handlers = ["handleJunaiEdit", "handleJunaiChange", "continueJunaiSync", "hourlyJunaiSync"];
+  let removed = 0;
+  for (const trigger of ScriptApp.getProjectTriggers()) {
+    if (handlers.includes(trigger.getHandlerFunction())) {
+      ScriptApp.deleteTrigger(trigger);
+      removed++;
+    }
+  }
+  PropertiesService.getScriptProperties().deleteProperty(JUNAI_CURSOR_KEY);
+  return { paused: true, removedTriggers: removed };
 }
 
 function handleJunaiEdit(event) {
@@ -95,7 +90,7 @@ function continueJunaiSync() {
       || { sheetIndex: 0, batchStart: 0, runId: Utilities.getUuid() };
     let batchesRun = 0;
     while (cursor.sheetIndex < JUNAI_SHEETS.length && batchesRun < 8) {
-      const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(JUNAI_SHEETS[cursor.sheetIndex]);
+      const sheet = getJunaiSpreadsheet_().getSheetByName(JUNAI_SHEETS[cursor.sheetIndex]);
       if (!sheet) {
         cursor = { sheetIndex: cursor.sheetIndex + 1, batchStart: 0 };
         continue;
@@ -210,7 +205,10 @@ function postJunai_(path, payload) {
   });
   const status = response.getResponseCode();
   const text = response.getContentText();
-  if (status < 200 || status >= 300) throw new Error(`Junai sync failed (${status}): ${text}`);
+  if (status < 200 || status >= 300) {
+    const responseDetails = text || "The server returned an empty body. Check Vercel Runtime Logs for /api/sync-sheet.";
+    throw new Error(`Junai sync failed (${status}): ${responseDetails}`);
+  }
   return JSON.parse(text);
 }
 
@@ -218,6 +216,19 @@ function getJunaiConfig_() {
   const properties = PropertiesService.getScriptProperties();
   const origin = properties.getProperty(JUNAI_ORIGIN_KEY);
   const secret = properties.getProperty(JUNAI_SECRET_KEY);
-  if (!origin || !secret) throw new Error("Run configureJunaiSync() in the Apps Script editor and complete both prompts first.");
+  if (!origin || !secret) {
+    throw new Error(`Set Script Properties ${JUNAI_ORIGIN_KEY} and ${JUNAI_SECRET_KEY}, or call configureJunaiSync(origin, secret), before running setupJunaiSync().`);
+  }
   return { origin, secret };
+}
+
+function getJunaiSpreadsheet_() {
+  const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+  if (activeSpreadsheet) return activeSpreadsheet;
+
+  const spreadsheetId = PropertiesService.getScriptProperties().getProperty(JUNAI_SPREADSHEET_ID_KEY);
+  if (!spreadsheetId) {
+    throw new Error(`No active spreadsheet is available. Set Script Property ${JUNAI_SPREADSHEET_ID_KEY} to the Google Sheets ID.`);
+  }
+  return SpreadsheetApp.openById(spreadsheetId);
 }

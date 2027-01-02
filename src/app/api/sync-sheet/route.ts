@@ -1,4 +1,5 @@
 // src/app/api/sync-sheet/route.ts
+import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { syncSheetBatch } from "@/lib/sync-sheets";
 import { SHEET_NAMES, type SheetName } from "@/lib/sheet-mapping";
@@ -17,6 +18,31 @@ function authOk(request: NextRequest) {
   return Boolean(secret) && request.headers.get("authorization") === `Bearer ${secret}`;
 }
 
+async function runSync(
+  sheet: SheetName,
+  batch: number,
+  rowSnapshots: Parameters<typeof syncSheetBatch>[3],
+  runId: string | undefined,
+  source: string,
+) {
+  const requestId = randomUUID();
+  try {
+    const result = await syncSheetBatch(sheet, batch, BATCH_SIZE, rowSnapshots, runId, source);
+    return NextResponse.json(result);
+  } catch (error) {
+    console.error("[sync-sheet] batch failed", {
+      requestId,
+      sheet,
+      batch,
+      runId,
+      error: error instanceof Error
+        ? { name: error.name, message: error.message, stack: error.stack }
+        : String(error),
+    });
+    return NextResponse.json({ error: "Sheet sync failed.", requestId }, { status: 500 });
+  }
+}
+
 export async function GET(request: NextRequest) {
   if (!authOk(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -30,8 +56,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Missing or invalid sheet parameter" }, { status: 400 });
   }
 
-  const result = await syncSheetBatch(sheet, Number.isFinite(batch) ? batch : 0, BATCH_SIZE, new Map(), runId, "vercel-cron");
-  return NextResponse.json(result);
+  return runSync(sheet, Number.isFinite(batch) ? batch : 0, new Map(), runId, "vercel-cron");
 }
 
 export async function POST(request: NextRequest) {
@@ -96,6 +121,5 @@ export async function POST(request: NextRequest) {
   }
   if (rowSnapshots.size > BATCH_SIZE) return NextResponse.json({ error: "Too many row snapshots" }, { status: 400 });
 
-  const result = await syncSheetBatch(sheet, batch, BATCH_SIZE, rowSnapshots, typeof input.runId === "string" ? input.runId : undefined);
-  return NextResponse.json(result);
+  return runSync(sheet, batch, rowSnapshots, typeof input.runId === "string" ? input.runId : undefined, "apps-script");
 }
