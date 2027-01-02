@@ -435,7 +435,7 @@ async function ensureSyncRun(params: {
 }) {
   const { id, spreadsheetId, sheetId, sheetName, snapshotFingerprint, expectedRows, source } = params;
   const result = await prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`${spreadsheetId}:${sheetId}:sync-run`}))`;
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`${spreadsheetId}:${sheetId}:sync-run`}))::text`;
     const existing = await tx.sheetSyncRun.findUnique({ where: { id } });
     if (existing) {
       if (existing.spreadsheetId !== spreadsheetId || existing.sheetId !== sheetId) {
@@ -722,7 +722,7 @@ async function finalizeSyncRun(syncRunId: string) {
     const run = await tx.sheetSyncRun.findUnique({ where: { id: syncRunId } });
     if (!run) throw new Error(`Sync run ${syncRunId} disappeared before finalization.`);
     if (run.status !== "running") return run.status;
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`${run.spreadsheetId}:${run.sheetId}:sync-run`}))`;
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`${run.spreadsheetId}:${run.sheetId}:sync-run`}))::text`;
     const latest = await tx.sheetSyncRun.findFirst({
       where: { spreadsheetId: run.spreadsheetId, sheetId: run.sheetId },
       orderBy: { generation: "desc" },
