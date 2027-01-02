@@ -7,6 +7,7 @@ import { purityTagStyle, statusClass } from "@/lib/tag-colors";
 import { CommunityPanel } from "@/components/community-panel";
 import { CoverImage, ExpandableText, ShareButton } from "@/components/detail-controls";
 import { ContentCover } from "@/components/content-cover";
+import { ReadingStatusPanel } from "@/components/reading-status-panel";
 
 export const dynamic = "force-dynamic";
 
@@ -35,33 +36,38 @@ export default async function ContentDetailPage({ params, searchParams }: { para
           <div className="mb-4 flex flex-wrap gap-2"><span className={`rounded-full px-3 py-1 text-xs font-semibold ring-1 ring-inset ${badgeClass(item.type)}`}>{CONTENT_TYPE_LABELS[item.type] ?? item.type}</span>{item.status && <span className={`rounded-full px-3 py-1 text-xs font-semibold ring-1 ring-inset ${statusClass(item.status)}`}>{item.status}</span>}</div>
           <h1 className="max-w-3xl text-3xl font-semibold leading-tight tracking-tight sm:text-4xl">{item.title}</h1>
           <p className="mt-3 text-sm text-ink-muted">{item.author ? <>Tác giả <span className="font-medium text-ink">{item.author}</span></> : "Tác giả chưa cập nhật"}</p>
-          <div className="mt-6 flex flex-wrap gap-x-5 gap-y-3 border-y border-line py-4 text-sm">
-            <a href="#ratings" className="inline-flex items-center gap-2"><Star className="size-4 fill-clay text-clay" /><strong>{ratings?._avg.rating ? ratings._avg.rating.toFixed(1) : "—"}</strong><span className="text-ink-muted">({ratings?._count._all ?? 0})</span></a>
-            <a href="#reading" className="inline-flex items-center gap-2"><Bookmark className="size-4 text-moss" /><strong>{readers.toLocaleString("vi-VN")}</strong><span className="text-ink-muted">đã lưu</span></a>
-            <a href="#discussion" className="inline-flex items-center gap-2"><MessageCircle className="size-4 text-moss" /><span className="text-ink-muted">Thảo luận</span></a>
-            <span className="inline-flex items-center gap-2 text-ink-muted"><CalendarDays className="size-4 text-moss" />Cập nhật {new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium" }).format(item.updatedAt)}</span>
-          </div>
           <div className="mt-5 flex flex-wrap gap-3">
-            {access ? <a href={access} target="_blank" rel="noopener noreferrer" className="button-primary"><BookOpen className="mr-2 size-4" />Mở nơi đọc / xem</a> : <span className="inline-flex min-h-10 items-center rounded-xl bg-paper px-4 text-sm text-ink-muted">Nguồn đọc chưa được cập nhật</span>}
-            <a href="#reading" className="button-secondary"><Bookmark className="mr-2 size-4" />Kệ sách</a><ShareButton title={item.title} />
+            {access ? <a href={access} target="_blank" rel="noopener noreferrer" className="button-primary"><BookOpen className="mr-2 size-4" />Mở nơi đọc / xem</a> : <span className="button-secondary !cursor-default !border-0 !bg-paper !text-ink-muted">Nguồn đọc chưa được cập nhật</span>}
+            <ReadingStatusPanel contentId={item.id} /><ShareButton title={item.title} />
           </div>
           {!!item.genres.length && <div className="mt-6 border-t border-line pt-5">
             <p className="eyebrow mb-3">THỂ LOẠI</p>
             <div className="flex flex-wrap gap-2">{item.genres.map((genre) => <Link key={genre} href={`/tim-kiem?q=${encodeURIComponent(genre)}`} className="rounded-full border border-line bg-canvas px-3 py-1.5 text-sm text-ink-muted transition-colors hover:border-moss hover:text-moss">{genre}</Link>)}</div>
           </div>}
-          {(item.purityTags.length > 0 || item.noteTags.length > 0 || item.warningTags.length > 0) && <div className="mt-5 border-t border-line pt-5">
-            <p className="eyebrow mb-3">NỘI DUNG</p>
+          {(item.purityTags.length > 0 || item.noteTags.length > 0) && <div className="mt-5 border-t border-line pt-5">
+            <p className="eyebrow mb-3">ĐỘ KHIẾT</p>
             {!!item.purityTags.length && <div className="flex flex-wrap gap-2">{item.purityTags.map((tag) => <span key={tag} style={purityTagStyle(tag)} className="rounded-full px-3 py-1.5 text-sm ring-1 ring-inset">{tag}</span>)}</div>}
             {!!item.noteTags.length && <ul className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-sm leading-6 text-ink-muted">{item.noteTags.map((tag, index) => <li key={`${index}-${tag}`}>{tag}</li>)}</ul>}
-            {!!item.warningTags.length && <div className="mt-4 rounded-2xl border border-clay/30 bg-clay/5 p-4"><p className="eyebrow mb-2 !text-clay">LƯU Ý TRƯỚC KHI ĐỌC · LÔI / BOM MÌN</p><div className="flex flex-wrap gap-2">{item.warningTags.map((tag, index) => <span key={`${index}-${tag}`} className="rounded-full bg-surface px-3 py-1 text-sm text-ink">{tag}</span>)}</div></div>}
           </div>}
           {details.length > 0 && <dl className="mt-5 grid gap-x-6 gap-y-3 border-t border-line pt-5 text-sm sm:grid-cols-2">{details.map(([label, value]) => <div key={label} className="min-w-0"><dt className="text-xs text-ink-muted">{label}</dt><dd className="mt-1 break-words font-medium">{value}</dd></div>)}</dl>}
+          <div className="mt-6 flex flex-wrap gap-x-5 gap-y-3 border-t border-line pt-5 text-sm">
+            <span className="inline-flex items-center gap-2"><Star className="size-4 fill-clay text-clay" /><strong>{ratings?._avg.rating ? ratings._avg.rating.toFixed(1) : "—"}</strong><span className="text-ink-muted">({ratings?._count._all ?? 0})</span></span>
+            <span className="inline-flex items-center gap-2"><Bookmark className="size-4 text-moss" /><strong>{readers.toLocaleString("vi-VN")}</strong><span className="text-ink-muted">đã lưu</span></span>
+            <span className="inline-flex items-center gap-2 text-ink-muted"><MessageCircle className="size-4 text-moss" />Thảo luận</span>
+            <span className="inline-flex items-center gap-2 text-ink-muted"><CalendarDays className="size-4 text-moss" />Cập nhật {new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium" }).format(item.updatedAt)}</span>
+          </div>
         </div>
       </header>
 
       <div className="mt-8 space-y-6">
-        {item.summary && <section className="editorial-section !pt-0"><p className="eyebrow mb-2">GIỚI THIỆU</p><h2 className="mb-3 text-xl font-semibold">Tóm tắt & nhận xét</h2><ExpandableText text={item.summary} /></section>}
-        <aside className="rounded-2xl bg-paper p-5 sm:flex sm:items-center sm:justify-between sm:gap-6"><div><p className="text-sm font-semibold">Đọc cùng cộng đồng</p><p className="mt-1 text-sm leading-6 text-ink-muted">Lưu truyện, theo dõi tiến độ và để lại cảm nhận của bạn.</p></div><a href="#reading" className="mt-4 inline-flex shrink-0 text-sm font-semibold text-moss sm:mt-0">Mở kệ sách →</a></aside>
+        {(item.summary || item.warningTags.length > 0) && <section className="rounded-3xl border border-line bg-surface p-5 sm:p-7">
+          <p className="eyebrow mb-2">GIỚI THIỆU</p>
+          {item.summary && <><h2 className="mb-3 text-xl font-semibold">Tóm tắt & nhận xét</h2><ExpandableText text={item.summary} /></>}
+          {!!item.warningTags.length && <div className={`${item.summary ? "mt-6 border-t border-line pt-5" : ""} rounded-2xl border border-clay/30 bg-clay/5 p-4`}>
+            <p className="eyebrow mb-2 !text-clay">LƯU Ý TRƯỚC KHI ĐỌC · LÔI / BOM MÌN</p>
+            <div className="flex flex-wrap gap-2">{item.warningTags.map((tag, index) => <span key={`${index}-${tag}`} className="rounded-full bg-surface px-3 py-1 text-sm text-ink">{tag}</span>)}</div>
+          </div>}
+        </section>}
       </div>
       <CommunityPanel contentId={item.id} discussionSort={sort.discussion} reviewSort={sort.reviews} />
       {related.length > 0 && <section className="editorial-section"><p className="eyebrow mb-1">CÙNG GU ĐỌC</p><h2 className="mb-4 text-xl font-semibold">Có thể bạn sẽ thích</h2><div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{related.map((entry) => <Link key={entry.id} href={`/contents/${entry.id}`} className="group flex gap-3 rounded-xl border border-line bg-surface p-3 transition-colors hover:bg-paper"><ContentCover src={entry.imageUrl} className="h-20 w-14 shrink-0 rounded-md" /><div className="min-w-0 self-center"><h3 className="line-clamp-3 text-sm font-semibold group-hover:text-moss">{entry.title}</h3><p className="mt-1 truncate text-xs text-ink-muted">{entry.author || "Chưa cập nhật"}</p></div></Link>)}</div></section>}

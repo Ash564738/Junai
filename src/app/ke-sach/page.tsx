@@ -16,7 +16,7 @@ export default async function BookshelfPage() {
   });
   const counts = Object.fromEntries(["want", "reading", "completed", "dropped"].map((status) => [status, entries.filter((entry) => entry.status === status).length]));
   return <section className="mx-auto max-w-6xl">
-    <header className="mb-7 border-b border-line pb-6"><p className="eyebrow mb-2">KHÔNG GIAN CỦA BẠN</p><h1 className="text-3xl font-semibold tracking-tight">Kệ sách</h1><p className="mt-2 text-sm text-ink-muted">{entries.length} tác phẩm đã lưu · {counts.reading} đang đọc · {counts.completed} đã đọc</p></header>
+    <header className="mb-7 rounded-3xl border border-line bg-surface p-6 sm:p-8"><p className="eyebrow mb-2">KHÔNG GIAN CỦA BẠN</p><h1 className="text-3xl font-semibold tracking-tight">Kệ sách</h1><p className="mt-2 text-sm text-ink-muted">{entries.length} tác phẩm đã lưu · {counts.reading} đang đọc · {counts.completed} đã đọc</p></header>
     <BookshelfList entries={entries.map((entry) => ({ statusId: entry.id, status: entry.status, updatedAt: entry.updatedAt.toISOString(), progress: entry.progress, note: entry.note, content: entry.content }))} />
   </section>;
 }

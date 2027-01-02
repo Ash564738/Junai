@@ -56,7 +56,16 @@ export async function ContentBrowser({
     } : undefined,
   ].filter((filter) => filter !== undefined);
   const where = filters.length ? { AND: filters } : undefined;
-  const totalItems = await prisma.content.count({ where });
+  const [totalItems, statusRows] = await Promise.all([
+    prisma.content.count({ where }),
+    prisma.content.groupBy({
+      by: ["status"],
+      where: selectedType ? { type: selectedType, status: { not: null } } : { status: { not: null } },
+      orderBy: { status: "asc" },
+    }),
+  ]);
+  const availableStatuses = [...new Set(statusRows.map((row) => row.status?.trim()).filter((value): value is string => Boolean(value)))];
+  if (status && !availableStatuses.includes(status)) availableStatuses.unshift(status);
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
   const page = Math.min(requestedPage, totalPages);
   const orderBy = sort === "az"
@@ -91,7 +100,7 @@ export async function ContentBrowser({
         <p className="max-w-3xl text-sm leading-6 text-ink-muted">{description}</p>
         <p className="mt-4 text-xs text-ink-muted">{totalItems.toLocaleString("vi-VN")} tác phẩm</p>
       </header>
-      <form method="get" className="rounded-xl border border-line bg-surface p-4">
+      <form method="get" className="rounded-3xl border border-line bg-surface p-5">
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <label className="sm:col-span-2">
             <span className="sr-only">Tìm tiêu đề, tác giả, thể loại hoặc tags</span>
@@ -108,7 +117,10 @@ export async function ContentBrowser({
           )}
           <label>
             <span className="sr-only">Tình trạng</span>
-            <input name="status" defaultValue={status} maxLength={80} placeholder="Tình trạng" className="field" />
+            <select name="status" defaultValue={status} className="field">
+              <option value="">Tất cả tình trạng</option>
+              {availableStatuses.map((value) => <option key={value} value={value}>{value}</option>)}
+            </select>
           </label>
           <label>
             <span className="sr-only">Tác giả</span>

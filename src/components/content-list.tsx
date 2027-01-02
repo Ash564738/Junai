@@ -32,7 +32,7 @@ export function ContentList({ items }: { items: Content[] }) {
   return (
     <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 sm:gap-6 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
       {items.map((item) => (
-        <Link key={item.id} href={`/contents/${item.id}`} className="group overflow-hidden rounded-xl border border-line bg-surface p-3 transition-colors hover:border-moss sm:p-4">
+        <Link key={item.id} href={`/contents/${item.id}`} className="group overflow-hidden rounded-3xl border border-line bg-surface p-4 transition-colors hover:border-moss sm:p-5">
           <ContentCover
             src={item.imageUrl}
             alt={item.title}

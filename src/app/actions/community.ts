@@ -59,12 +59,13 @@ export async function saveReview(formData: FormData) {
   const contentId = contentIdFrom(formData);
   const rating = Number(formData.get("rating"));
   const comment = String(formData.get("comment") ?? "").trim();
+  const isSpoiler = formData.get("isSpoiler") === "on";
   if (!Number.isInteger(rating) || rating < 1 || rating > 5) throw new Error("Chọn điểm từ 1 đến 5.");
   if (comment.length > 3000) throw new Error("Đánh giá tối đa 3.000 ký tự.");
   await prisma.review.upsert({
     where: { contentId_userId: { contentId, userId: user.id } },
-    create: { contentId, userId: user.id, rating, comment: comment || null },
-    update: { rating, comment: comment || null },
+    create: { contentId, userId: user.id, rating, comment: comment || null, isSpoiler },
+    update: { rating, comment: comment || null, isSpoiler },
   });
   revalidatePath(`/contents/${contentId}`);
   revalidatePath("/");
@@ -82,18 +83,19 @@ export async function addComment(formData: FormData) {
   const contentId = contentIdFrom(formData);
   const text = String(formData.get("text") ?? "").trim();
   const parentId = String(formData.get("parentId") ?? "").trim() || null;
+  const isSpoiler = formData.get("isSpoiler") === "on";
   if (!text || text.length > 2000) throw new Error("Bình luận cần từ 1 đến 2.000 ký tự.");
   const recent = await prisma.message.findFirst({ where: { userId: user.id, createdAt: { gte: new Date(Date.now() - 3000) } }, select: { id: true } });
   if (recent) throw new Error("Bạn thao tác hơi nhanh. Hãy đợi vài giây rồi gửi lại.");
   if (parentId) {
     const parent = await prisma.message.findUnique({ where: { id: parentId }, select: { contentId: true, userId: true } });
     if (!parent || parent.contentId !== contentId) throw new Error("Không tìm thấy bình luận cần phản hồi.");
-    const reply = await prisma.message.create({ data: { contentId, userId: user.id, text, parentId } });
+    const reply = await prisma.message.create({ data: { contentId, userId: user.id, text, parentId, isSpoiler } });
     if (parent.userId !== user.id) await prisma.notification.create({ data: { userId: parent.userId, actorId: user.id, contentId, messageId: reply.id, kind: "reply" } });
     revalidatePath(`/contents/${contentId}`);
     return;
   }
-  await prisma.message.create({ data: { contentId, userId: user.id, text, parentId } });
+  await prisma.message.create({ data: { contentId, userId: user.id, text, parentId, isSpoiler } });
   revalidatePath(`/contents/${contentId}`);
 }
 
@@ -101,10 +103,11 @@ export async function editComment(formData: FormData) {
   const user = await requireUser();
   const id = String(formData.get("messageId") ?? "").trim();
   const text = String(formData.get("text") ?? "").trim();
+  const isSpoiler = formData.get("isSpoiler") === "on";
   if (!id || !text || text.length > 2000) throw new Error("Nội dung bình luận không hợp lệ.");
   const message = await prisma.message.findUnique({ where: { id }, select: { userId: true, contentId: true } });
   if (!message || message.userId !== user.id) throw new Error("Bạn không thể sửa bình luận này.");
-  await prisma.message.update({ where: { id }, data: { text, edited: true } });
+  await prisma.message.update({ where: { id }, data: { text, isSpoiler, edited: true } });
   revalidatePath(`/contents/${message.contentId}`);
 }
 
