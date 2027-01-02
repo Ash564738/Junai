@@ -18,6 +18,7 @@ import {
   buildReviewIdentityKey,
   buildRowFingerprint,
   fingerprint,
+  formulaRowCoversHeaders,
   isRowSnapshotCurrent,
   resolveIdentity,
   shouldCommitGeneration,
@@ -1012,8 +1013,8 @@ export async function syncSheetBatch(
     if (sourceRow < firstBatchSourceRow || sourceRow > lastBatchSourceRow) {
       throw new Error(`Row snapshot source row ${sourceRow} is outside the current ${sheetName} batch.`);
     }
-    if (rowSnapshots.get(sourceRow)?.formulas.length !== headers.length) {
-      throw new Error(`Row snapshot formula width does not match ${sheetName} headers at source row ${sourceRow}.`);
+    if (!formulaRowCoversHeaders(rowSnapshots.get(sourceRow)?.formulas.length ?? 0, headers.length)) {
+      throw new Error(`Row snapshot formula data is incomplete for ${sheetName} at source row ${sourceRow}.`);
     }
   }
   const duplicateKeys = new Map<string, number>();

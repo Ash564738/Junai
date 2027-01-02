@@ -5,6 +5,7 @@ import {
   buildMetadataFingerprint,
   buildReviewIdentityKey,
   buildRowFingerprint,
+  formulaRowCoversHeaders,
   isRowSnapshotCurrent,
   preserveLastKnownGoodImage,
   resolveIdentity,
@@ -68,6 +69,11 @@ test("HTML responses are rejected instead of being treated as image files", () =
 test("a changed row fingerprint detects an inconsistent batch snapshot", () => {
   const changed = buildRowFingerprint(["Title", "Author", "Cover"], ["Story A", "Changed author", "https://img/a.jpg"]);
   assert.equal(isRowSnapshotCurrent(rowA, changed), false);
+});
+
+test("row formula arrays may include trailing sheet columns beyond the detected headers", () => {
+  assert.equal(formulaRowCoversHeaders(14, 11), true);
+  assert.equal(formulaRowCoversHeaders(10, 11), false);
 });
 
 test("a newer sync generation prevents an older sync from committing", () => {

@@ -18,6 +18,22 @@ function authOk(request: NextRequest) {
   return Boolean(secret) && request.headers.get("authorization") === `Bearer ${secret}`;
 }
 
+function safeErrorMessage(error: unknown) {
+  let message = error instanceof Error ? error.message : String(error);
+  const secrets = [
+    process.env.CRON_SECRET,
+    process.env.DATABASE_URL,
+    process.env.DIRECT_URL,
+    process.env.GOOGLE_PRIVATE_KEY,
+    process.env.CLOUDINARY_API_SECRET,
+  ].filter((value): value is string => Boolean(value));
+  for (const secret of secrets) message = message.split(secret).join("[redacted]");
+  return message
+    .replace(/postgres(?:ql)?:\/\/[^\s"'<>]+/gi, "[redacted database URL]")
+    .replace(/-----BEGIN PRIVATE KEY-----[\s\S]*?-----END PRIVATE KEY-----/g, "[redacted private key]")
+    .slice(0, 1000);
+}
+
 async function runSync(
   sheet: SheetName,
   batch: number,
@@ -39,7 +55,11 @@ async function runSync(
         ? { name: error.name, message: error.message, stack: error.stack }
         : String(error),
     });
-    return NextResponse.json({ error: "Sheet sync failed.", requestId }, { status: 500 });
+    return NextResponse.json({
+      error: "Sheet sync failed.",
+      detail: safeErrorMessage(error),
+      requestId,
+    }, { status: 500 });
   }
 }
 

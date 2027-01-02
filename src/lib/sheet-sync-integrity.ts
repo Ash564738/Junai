@@ -85,6 +85,11 @@ export function isRowSnapshotCurrent(expectedFingerprint: string, actualFingerpr
   return expectedFingerprint === actualFingerprint;
 }
 
+export function formulaRowCoversHeaders(formulaCount: number, headerCount: number): boolean {
+  return Number.isSafeInteger(formulaCount) && Number.isSafeInteger(headerCount) &&
+    headerCount > 0 && formulaCount >= headerCount;
+}
+
 export function preserveLastKnownGoodImage(
   currentImageUrl: string | null,
   validatedImageUrl: string | null,
