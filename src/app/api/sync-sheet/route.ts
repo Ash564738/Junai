@@ -12,24 +12,30 @@ function isSheetName(value: string | null): value is SheetName {
   return !!value && (SHEET_NAMES as readonly string[]).includes(value);
 }
 
+function authOk(request: NextRequest) {
+  const secret = process.env.CRON_SECRET;
+  return Boolean(secret) && request.headers.get("authorization") === `Bearer ${secret}`;
+}
+
 export async function GET(request: NextRequest) {
-  if (request.headers.get("authorization") !== `Bearer ${process.env.CRON_SECRET}`) {
+  if (!authOk(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   const sheet = request.nextUrl.searchParams.get("sheet");
   const batch = Number.parseInt(request.nextUrl.searchParams.get("batch") ?? "0", 10);
+  const runId = request.nextUrl.searchParams.get("runId") ?? undefined;
 
   if (!isSheetName(sheet)) {
     return NextResponse.json({ error: "Missing or invalid sheet parameter" }, { status: 400 });
   }
 
-  const result = await syncSheetBatch(sheet, Number.isFinite(batch) ? batch : 0, BATCH_SIZE);
+  const result = await syncSheetBatch(sheet, Number.isFinite(batch) ? batch : 0, BATCH_SIZE, new Map(), runId, "vercel-cron");
   return NextResponse.json(result);
 }
 
 export async function POST(request: NextRequest) {
-  if (request.headers.get("authorization") !== `Bearer ${process.env.CRON_SECRET}`) {
+  if (!authOk(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -40,34 +46,56 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
   if (!body || typeof body !== "object") return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
-  const input = body as { sheet?: unknown; batch?: unknown; imageOverrides?: unknown };
+  const input = body as { sheet?: unknown; batch?: unknown; runId?: unknown; rowSnapshots?: unknown };
   const sheet = typeof input.sheet === "string" ? input.sheet : null;
   const batch = Number(input.batch ?? 0);
   if (!isSheetName(sheet)) return NextResponse.json({ error: "Missing or invalid sheet parameter" }, { status: 400 });
   if (!Number.isSafeInteger(batch) || batch < 0) return NextResponse.json({ error: "Invalid batch" }, { status: 400 });
-  if (input.imageOverrides !== undefined && !Array.isArray(input.imageOverrides)) {
-    return NextResponse.json({ error: "imageOverrides must be an array" }, { status: 400 });
+  if (input.runId !== undefined && (typeof input.runId !== "string" || !/^[a-zA-Z0-9._:-]{1,120}$/.test(input.runId))) {
+    return NextResponse.json({ error: "Invalid sync run ID" }, { status: 400 });
+  }
+  if (input.rowSnapshots !== undefined && !Array.isArray(input.rowSnapshots)) {
+    return NextResponse.json({ error: "rowSnapshots must be an array" }, { status: 400 });
   }
 
-  const overrides = new Map<string, string>();
-  for (const item of (input.imageOverrides ?? []) as unknown[]) {
-    if (!item || typeof item !== "object") return NextResponse.json({ error: "Invalid image override" }, { status: 400 });
-    const value = item as { sheetRow?: unknown; sheetRecordId?: unknown; sourceImageUrl?: unknown };
-    const validRow = Number.isSafeInteger(value.sheetRow) && Number(value.sheetRow) >= 1;
-    const validId = typeof value.sheetRecordId === "string" && value.sheetRecordId.trim().length > 0 && value.sheetRecordId.length <= 200;
-    if ((!validRow && !validId) || typeof value.sourceImageUrl !== "string") {
-      return NextResponse.json({ error: "Invalid image override" }, { status: 400 });
+  const rowSnapshots = new Map<number, {
+    sourceRow: number;
+    rowFingerprint: string;
+    formulas: string[];
+    imageDetected: boolean;
+    sourceImageUrl: string | null;
+  }>();
+  for (const item of (input.rowSnapshots ?? []) as unknown[]) {
+    if (!item || typeof item !== "object") return NextResponse.json({ error: "Invalid row snapshot" }, { status: 400 });
+    const value = item as { sourceRow?: unknown; rowFingerprint?: unknown; formulas?: unknown; imageDetected?: unknown; sourceImageUrl?: unknown };
+    const sourceRow = Number(value.sourceRow);
+    if (!Number.isSafeInteger(sourceRow) || sourceRow < 1 ||
+        typeof value.rowFingerprint !== "string" || !/^[a-f0-9]{64}$/i.test(value.rowFingerprint) ||
+        !Array.isArray(value.formulas) || value.formulas.length > 702 ||
+        value.formulas.some((formula) => typeof formula !== "string") ||
+        typeof value.imageDetected !== "boolean" ||
+        (value.sourceImageUrl !== null && value.sourceImageUrl !== undefined && typeof value.sourceImageUrl !== "string")) {
+      return NextResponse.json({ error: "Invalid row snapshot" }, { status: 400 });
     }
-    let url: URL;
-    try { url = new URL(value.sourceImageUrl); } catch { return NextResponse.json({ error: "Invalid image URL" }, { status: 400 }); }
-    if (url.protocol !== "https:" || !url.hostname.endsWith("googleusercontent.com")) {
-      return NextResponse.json({ error: "Image URL host is not allowed" }, { status: 400 });
+    const sourceImageUrl = typeof value.sourceImageUrl === "string" ? value.sourceImageUrl : null;
+    if (sourceImageUrl) {
+      let url: URL;
+      try { url = new URL(sourceImageUrl); } catch { return NextResponse.json({ error: "Invalid image URL" }, { status: 400 }); }
+      if (url.protocol !== "https:" || url.hostname === "localhost" || url.hostname.endsWith(".local")) {
+        return NextResponse.json({ error: "Only public HTTPS image URLs are allowed" }, { status: 400 });
+      }
     }
-    if (validId) overrides.set(`id:${value.sheetRecordId}`, value.sourceImageUrl);
-    else overrides.set(`row:${Number(value.sheetRow)}`, value.sourceImageUrl);
+    if (rowSnapshots.has(sourceRow)) return NextResponse.json({ error: "Duplicate row snapshot source row" }, { status: 400 });
+    rowSnapshots.set(sourceRow, {
+      sourceRow,
+      rowFingerprint: value.rowFingerprint,
+      formulas: value.formulas as string[],
+      imageDetected: value.imageDetected,
+      sourceImageUrl,
+    });
   }
-  if (overrides.size > BATCH_SIZE) return NextResponse.json({ error: "Too many image overrides" }, { status: 400 });
+  if (rowSnapshots.size > BATCH_SIZE) return NextResponse.json({ error: "Too many row snapshots" }, { status: 400 });
 
-  const result = await syncSheetBatch(sheet, batch, BATCH_SIZE, overrides);
+  const result = await syncSheetBatch(sheet, batch, BATCH_SIZE, rowSnapshots, typeof input.runId === "string" ? input.runId : undefined);
   return NextResponse.json(result);
 }

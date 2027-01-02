@@ -43,6 +43,8 @@ model Content {
   messages        Message[]
   readingStatuses ReadingStatus[]
   notifications   Notification[]
+  sheetIdentities SheetIdentityRegistry[]
+  imageHistory    ContentImageHistory[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -165,4 +167,142 @@ model Notification {
   createdAt DateTime  @default(now())
 
   @@index([userId, readAt, createdAt])
+}
+
+model SheetSyncRun {
+  id                   String   @id
+  spreadsheetId        String
+  sheetId              Int
+  sheetName            String
+  generation           Int
+  snapshotFingerprint  String
+  status               String   @default("running")
+  expectedRows         Int      @default(0)
+  processedRows        Int      @default(0)
+  savedRows            Int      @default(0)
+  reviewRows           Int      @default(0)
+  errorMessage         String?  @db.Text
+  source               String   @default("apps-script")
+  startedAt            DateTime @default(now())
+  completedAt          DateTime?
+  snapshots            SheetRowSnapshot[]
+  errors               SheetSyncError[]
+
+  @@unique([spreadsheetId, sheetId, generation])
+  @@index([spreadsheetId, sheetId, startedAt])
+  @@index([status, startedAt])
+}
+
+model SheetRowSnapshot {
+  id                   String   @id @default(cuid())
+  syncRunId            String
+  spreadsheetId        String
+  sheetId              Int
+  sheetName            String
+  sourceRow            Int
+  rowFingerprint       String
+  metadataFingerprint  String
+  imageFingerprint     String?
+  rawData              Json
+  normalizedData       Json
+  imageData            Json
+  status               String   @default("staged")
+  contentId            String?
+  createdAt            DateTime @default(now())
+  syncRun              SheetSyncRun @relation(fields: [syncRunId], references: [id], onDelete: Cascade)
+  review               SheetSyncReview?
+
+  @@unique([syncRunId, sourceRow])
+  @@index([spreadsheetId, sheetId, rowFingerprint])
+  @@index([spreadsheetId, sheetId, metadataFingerprint])
+  @@index([contentId, createdAt])
+  @@index([status, createdAt])
+}
+
+model SheetIdentityRegistry {
+  id                   String   @id @default(cuid())
+  spreadsheetId        String
+  sheetId              Int
+  sheetName            String
+  contentId            String
+  rowFingerprint       String
+  metadataFingerprint  String
+  imageFingerprint     String?
+  latestSnapshotId     String?
+  latestGeneration     Int      @default(0)
+  lastSeenAt           DateTime @default(now())
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+  content              Content  @relation(fields: [contentId], references: [id], onDelete: Restrict)
+
+  @@unique([spreadsheetId, sheetId, contentId])
+  @@index([spreadsheetId, sheetId, rowFingerprint])
+  @@index([spreadsheetId, sheetId, metadataFingerprint])
+  @@index([contentId])
+}
+
+model SheetSyncReview {
+  id                   String   @id @default(cuid())
+  snapshotId           String   @unique
+  spreadsheetId        String
+  sheetId              Int
+  identityKey          String
+  status               String   @default("pending")
+  reason               String   @db.Text
+  candidateContentIds  Json
+  resolution           String?
+  resolvedContentId    String?
+  resolvedBy           String?
+  resolvedAt           DateTime?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+  snapshot             SheetRowSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@unique([spreadsheetId, sheetId, identityKey])
+}
+
+model ContentImageHistory {
+  id                String   @id @default(cuid())
+  contentId         String
+  previousImageUrl  String?
+  nextImageUrl      String?
+  previousSourceUrl String?
+  nextSourceUrl     String?
+  imageFingerprint  String?
+  snapshotId        String?
+  actorId           String?
+  createdAt         DateTime @default(now())
+  content           Content  @relation(fields: [contentId], references: [id], onDelete: Restrict)
+
+  @@index([contentId, createdAt])
+}
+
+model SheetSyncError {
+  id          String   @id @default(cuid())
+  syncRunId   String
+  sourceRow   Int?
+  code        String
+  message     String   @db.Text
+  details     Json?
+  createdAt   DateTime @default(now())
+  syncRun     SheetSyncRun @relation(fields: [syncRunId], references: [id], onDelete: Cascade)
+
+  @@index([syncRunId, sourceRow])
+  @@index([code, createdAt])
+  @@unique([syncRunId, sourceRow, code])
+}
+
+model SheetSyncAuditLog {
+  id         String   @id @default(cuid())
+  actorId    String
+  action     String
+  reviewId   String?
+  contentId  String?
+  details    Json?
+  createdAt  DateTime @default(now())
+
+  @@index([reviewId, createdAt])
+  @@index([contentId, createdAt])
+  @@index([actorId, createdAt])
 }

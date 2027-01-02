@@ -6,12 +6,14 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 function authOk(request: NextRequest) {
-  return request.headers.get("authorization") === `Bearer ${process.env.CRON_SECRET}`;
+  const secret = process.env.CRON_SECRET;
+  return Boolean(secret) && request.headers.get("authorization") === `Bearer ${secret}`;
 }
 
 function parseCursorFromUrl(url: URL): SyncCursor | null {
   const sheetIndexRaw = url.searchParams.get("sheetIndex");
   const batchStartRaw = url.searchParams.get("batchStart");
+  const runId = url.searchParams.get("runId") ?? undefined;
 
   const sheetIndex = sheetIndexRaw === null ? NaN : Number.parseInt(sheetIndexRaw, 10);
   const batchStart = batchStartRaw === null ? NaN : Number.parseInt(batchStartRaw, 10);
@@ -21,6 +23,7 @@ function parseCursorFromUrl(url: URL): SyncCursor | null {
   return {
     sheetIndex: Number.isFinite(sheetIndex) ? sheetIndex : 0,
     batchStart: Number.isFinite(batchStart) ? batchStart : 0,
+    ...(runId ? { runId } : {}),
   };
 }
 
@@ -39,6 +42,7 @@ async function handle(request: NextRequest) {
         cursor = {
           sheetIndex: Number(body.cursor.sheetIndex) || 0,
           batchStart: Number(body.cursor.batchStart) || 0,
+          ...(typeof body.cursor.runId === "string" ? { runId: body.cursor.runId } : {}),
         };
       }
       if (body?.maxBatches !== undefined) {

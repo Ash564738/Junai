@@ -1,5 +1,6 @@
 ﻿// src/lib/sync-sheets.ts
 import { google } from "googleapis";
+import { randomUUID } from "node:crypto";
 import prisma from "./prisma";
 import {
   SHEET_MAPPING,
@@ -8,9 +9,19 @@ import {
   type SheetName,
   type ContentType,
 } from "./sheet-mapping";
-import { buildContentKey, buildStableKey, normalizeKey } from "./content-key";
-import { deleteCloudinaryImage, isCloudinaryImageAvailable, uploadImageFromUrl } from "./image-uploader";
+import { buildContentKey, normalizeKey } from "./content-key";
+import { isCloudinaryImageAvailable, uploadImageFromUrlWithHash } from "./image-uploader";
 import { cleanGenreTags, normalizeGenreKey } from "./genre-cleaner";
+import {
+  buildImageFingerprint,
+  buildMetadataFingerprint,
+  buildReviewIdentityKey,
+  buildRowFingerprint,
+  fingerprint,
+  isRowSnapshotCurrent,
+  resolveIdentity,
+  shouldCommitGeneration,
+} from "./sheet-sync-integrity";
 
 const SPREADSHEET_ID =
   process.env.GOOGLE_SPREADSHEET_ID ??
@@ -21,6 +32,7 @@ const HEADER_ROW_NUMBER = 3;
 
 export type SyncBatchResult = {
   ok: true;
+  syncRunId: string | null;
   sheetName: SheetName;
   headerRowNumber: number;
   dataStartRowNumber: number;
@@ -37,6 +49,7 @@ export type SyncBatchResult = {
 export type SyncCursor = {
   sheetIndex: number;
   batchStart: number;
+  runId?: string;
 };
 
 export type SyncWorkbookChunkResult = {
@@ -154,17 +167,6 @@ function findHeaderIndex(headers: string[], candidates: string[]): number {
   return -1;
 }
 
-function columnLetter(index: number): string {
-  let value = index + 1;
-  let result = "";
-  while (value > 0) {
-    const remainder = (value - 1) % 26;
-    result = String.fromCharCode(65 + remainder) + result;
-    value = Math.floor((value - 1) / 26);
-  }
-  return result;
-}
-
 function getCell(
   headers: string[],
   row: string[],
@@ -262,24 +264,216 @@ function isExpiringGoogleImageUrl(value: string | null): boolean {
   }
 }
 
-function resolveFinalImageUrl(params: {
-  existingImageUrl?: string | null;
-  existingSourceImageUrl?: string | null;
-  existingImageIsAvailable: boolean;
+type RowSnapshotInput = {
+  sourceRow: number;
+  rowFingerprint: string;
+  formulas: string[];
+  imageDetected: boolean;
   sourceImageUrl: string | null;
-  uploadedImageUrl?: string | null;
-}): string | null {
-  const { existingImageUrl, existingSourceImageUrl, existingImageIsAvailable, sourceImageUrl, uploadedImageUrl } = params;
+};
 
-  if (!sourceImageUrl) {
-    return null;
+function normalizedContentData(data: {
+  type: string;
+  title: string;
+  author: string | null;
+  doujinshiTitle: string | null;
+  doujinka: string | null;
+  fanficTitle: string | null;
+  cp: string | null;
+  originalWork: string | null;
+  purityTags: string[];
+  status: string | null;
+  noteTags: string[];
+  warningTags: string[];
+  genres: string[];
+  summary: string | null;
+  xuatBan: string | null;
+  whereToAccess: string | null;
+}) {
+  const normalize = (value: string | null) => value ? cleanText(value) : null;
+  return {
+    type: data.type,
+    title: cleanText(data.title),
+    author: normalize(data.author),
+    doujinshiTitle: normalize(data.doujinshiTitle),
+    doujinka: normalize(data.doujinka),
+    fanficTitle: normalize(data.fanficTitle),
+    cp: normalize(data.cp),
+    originalWork: normalize(data.originalWork),
+    purityTags: [...data.purityTags].sort(),
+    status: normalize(data.status),
+    noteTags: [...data.noteTags].sort(),
+    warningTags: [...data.warningTags].sort(),
+    genres: [...data.genres].sort(),
+    summary: normalize(data.summary),
+    xuatBan: normalize(data.xuatBan),
+    whereToAccess: data.whereToAccess,
+  };
+}
+
+function metadataFingerprintForRow(
+  mapping: (typeof SHEET_MAPPING)[SheetName],
+  headers: string[],
+  row: string[],
+): string {
+  const specialData: Record<string, string | null> = {};
+  for (const [field, candidates] of Object.entries(mapping.specialCols)) {
+    specialData[field] = getCell(headers, row, candidates);
   }
+  const normalizedData = normalizedContentData({
+    type: mapping.type,
+    title: getCell(headers, row, mapping.titleCols) ?? "",
+    author: specialData.author ?? null,
+    doujinshiTitle: specialData.doujinshiTitle ?? null,
+    doujinka: specialData.doujinka ?? null,
+    fanficTitle: specialData.fanficTitle ?? null,
+    cp: specialData.cp ?? null,
+    originalWork: specialData.originalWork ?? null,
+    purityTags: parseMultiValue(getCell(headers, row, COMMON_COLS.purityTags)),
+    status: normalizeStatus(getCell(headers, row, COMMON_COLS.status)),
+    noteTags: parseMultiValue(getCell(headers, row, COMMON_COLS.noteTags)),
+    warningTags: parseMultiValue(getCell(headers, row, COMMON_COLS.warningTags)),
+    genres: cleanGenreTags([getCell(headers, row, mapping.genreCols)]),
+    summary: getCell(headers, row, COMMON_COLS.summary),
+    xuatBan: specialData.xuatBan ?? null,
+    whereToAccess: normalizeAccessUrl(getCell(headers, row, mapping.accessCols)),
+  });
+  return buildMetadataFingerprint(normalizedData);
+}
 
-  if (existingSourceImageUrl === sourceImageUrl) {
-    return uploadedImageUrl ?? (existingImageIsAvailable ? existingImageUrl : null) ?? sourceImageUrl;
+async function findIdentityCandidates(params: {
+  spreadsheetId: string;
+  sheetId: number;
+  sheetName: SheetName;
+  rowFingerprint: string;
+  metadataFingerprint: string;
+  normalizedData: ReturnType<typeof normalizedContentData>;
+}) {
+  const { spreadsheetId, sheetId, sheetName, rowFingerprint, metadataFingerprint, normalizedData } = params;
+  const [knownRows, possibleMetadata] = await Promise.all([
+    prisma.sheetRowSnapshot.findMany({
+      where: {
+        spreadsheetId,
+        sheetId,
+        contentId: { not: null },
+        syncRun: { status: "completed" },
+        OR: [{ rowFingerprint }, { metadataFingerprint }],
+      },
+      select: { contentId: true, rowFingerprint: true, metadataFingerprint: true },
+      take: 500,
+    }),
+    prisma.content.findMany({
+      where: {
+        sheetName,
+        type: normalizedData.type,
+        title: normalizedData.title,
+        author: normalizedData.author,
+        doujinshiTitle: normalizedData.doujinshiTitle,
+        doujinka: normalizedData.doujinka,
+        fanficTitle: normalizedData.fanficTitle,
+        cp: normalizedData.cp,
+        originalWork: normalizedData.originalWork,
+        status: normalizedData.status,
+        summary: normalizedData.summary,
+        xuatBan: normalizedData.xuatBan,
+        whereToAccess: normalizedData.whereToAccess,
+      },
+      select: {
+        id: true,
+        type: true,
+        title: true,
+        author: true,
+        doujinshiTitle: true,
+        doujinka: true,
+        fanficTitle: true,
+        cp: true,
+        originalWork: true,
+        purityTags: true,
+        status: true,
+        noteTags: true,
+        warningTags: true,
+        genres: true,
+        summary: true,
+        xuatBan: true,
+        whereToAccess: true,
+      },
+    }),
+  ]);
+  return [
+    ...knownRows.flatMap((item) => item.contentId
+      ? [{ contentId: item.contentId, rowFingerprint: item.rowFingerprint, metadataFingerprint: item.metadataFingerprint }]
+      : []),
+    ...possibleMetadata
+      .filter((item) => buildMetadataFingerprint(normalizedContentData(item)) === metadataFingerprint)
+      .map((item) => ({ contentId: item.id, rowFingerprint: "", metadataFingerprint })),
+  ];
+}
+
+async function recordSyncError(
+  syncRunId: string,
+  sourceRow: number,
+  code: string,
+  message: string,
+  details?: Record<string, string | number | boolean | null>,
+) {
+  await prisma.sheetSyncError.upsert({
+    where: { syncRunId_sourceRow_code: { syncRunId, sourceRow, code } },
+    create: { syncRunId, sourceRow, code, message, ...(details ? { details } : {}) },
+    update: { message, ...(details ? { details } : {}) },
+  });
+}
+
+async function ensureSyncRun(params: {
+  id: string;
+  spreadsheetId: string;
+  sheetId: number;
+  sheetName: SheetName;
+  snapshotFingerprint: string;
+  expectedRows: number;
+  source: string;
+}) {
+  const { id, spreadsheetId, sheetId, sheetName, snapshotFingerprint, expectedRows, source } = params;
+  const result = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`${spreadsheetId}:${sheetId}:sync-run`}))`;
+    const existing = await tx.sheetSyncRun.findUnique({ where: { id } });
+    if (existing) {
+      if (existing.spreadsheetId !== spreadsheetId || existing.sheetId !== sheetId) {
+        throw new Error("Sync run ID is already bound to another sheet.");
+      }
+      if (existing.snapshotFingerprint !== snapshotFingerprint) {
+        return { mismatch: true as const, run: existing };
+      }
+      if (existing.status !== "running" && existing.status !== "completed") {
+        throw new Error(`Sync run ${id} is ${existing.status} and cannot continue.`);
+      }
+      return { mismatch: false as const, run: existing };
+    }
+    const latest = await tx.sheetSyncRun.aggregate({
+      where: { spreadsheetId, sheetId },
+      _max: { generation: true },
+    });
+    const run = await tx.sheetSyncRun.create({
+      data: {
+        id,
+        spreadsheetId,
+        sheetId,
+        sheetName,
+        generation: (latest._max.generation ?? 0) + 1,
+        snapshotFingerprint,
+        expectedRows,
+        source,
+      },
+    });
+    return { mismatch: false as const, run };
+  }, { timeout: 15_000 });
+  if (result.mismatch) {
+    await prisma.sheetSyncRun.update({
+      where: { id },
+      data: { status: "inconsistent", errorMessage: "Sheet contents changed during this sync run." },
+    });
+    throw new Error(`Sheet snapshot changed during sync for ${sheetName}; no further rows were processed.`);
   }
-
-  return uploadedImageUrl ?? sourceImageUrl;
+  return result.run;
 }
 
 async function syncContentRow(params: {
@@ -287,106 +481,389 @@ async function syncContentRow(params: {
   mapping: (typeof SHEET_MAPPING)[SheetName];
   headers: string[];
   row: string[];
+  fingerprintRow: string[];
   sheetRow: number;
-  sourceImageUrlOverride?: string;
-}): Promise<boolean> {
-  const { sheetName, mapping, headers, row, sheetRow, sourceImageUrlOverride } = params;
+  spreadsheetId: string;
+  sheetId: number;
+  syncRunId: string;
+  imageOverride?: RowSnapshotInput;
+  duplicateInSource: boolean;
+}): Promise<"saved" | "review" | "skipped"> {
+  const { sheetName, mapping, headers, row, fingerprintRow, sheetRow, spreadsheetId, sheetId, syncRunId, imageOverride, duplicateInSource } = params;
   const title = getCell(headers, row, mapping.titleCols);
-  const sheetRecordId = getCell(headers, row, ["record_id", "Record ID", "record id"]);
-  if (!title) return false;
+  if (!title) return "skipped";
 
-  const contentKey = buildContentKey(sheetName, sheetRow);
   const specialData: Record<string, string | null> = {};
   for (const [field, candidates] of Object.entries(mapping.specialCols)) {
     specialData[field] = getCell(headers, row, candidates);
   }
   const author = specialData.author || null;
-  const stableKey = buildStableKey(sheetName, title, author);
-  const sourceImageUrl = normalizeImageSource(sourceImageUrlOverride ?? getCell(headers, row, mapping.imageCols));
+  const rawImageValue = getCell(headers, row, mapping.imageCols);
+  const rowFingerprint = buildRowFingerprint(headers, fingerprintRow);
+  const overrideIsCurrent = imageOverride
+    ? isRowSnapshotCurrent(imageOverride.rowFingerprint, rowFingerprint)
+    : false;
+  const sourceImageUrl = normalizeImageSource(
+    overrideIsCurrent ? imageOverride?.sourceImageUrl ?? null : rawImageValue,
+  );
+  const imageSnapshotUnresolved = Boolean(
+    (imageOverride?.imageDetected && !overrideIsCurrent) ||
+    (imageOverride?.imageDetected && !sourceImageUrl) ||
+    (rawImageValue && !sourceImageUrl),
+  );
+  if (imageSnapshotUnresolved) {
+    await recordSyncError(
+      syncRunId,
+      sheetRow,
+      "image_unresolved",
+      overrideIsCurrent ? "Image value could not be resolved to a URL." : "Image snapshot did not match or resolve for this row.",
+      { sourceImageUrl },
+    );
+  }
   const imageHeaders = new Set(mapping.imageCols.map(normalizeGenreKey));
+  const imageColumnIndex = findHeaderIndex(headers, mapping.imageCols);
+  const imageFormula = overrideIsCurrent && imageColumnIndex >= 0
+    ? imageOverride?.formulas[imageColumnIndex] ?? null
+    : null;
   const rawData = Object.fromEntries(headers.flatMap((header, index) =>
     imageHeaders.has(normalizeGenreKey(header))
       ? []
       : [[cleanText(header) || `column_${index + 1}`, row[index] ?? null]],
   ));
-
-  const select = { id: true, sheetRecordId: true, stableKey: true, title: true, author: true, imageUrl: true, sourceImageUrl: true } as const;
-  let existing = sheetRecordId
-    ? await prisma.content.findUnique({ where: { sheetRecordId }, select })
-    : null;
-  if (!existing) {
-    const sameKey = await prisma.content.findMany({ where: { sheetName, stableKey }, select, take: 2 });
-    if (sameKey.length === 1 && (!sameKey[0].sheetRecordId || sameKey[0].sheetRecordId === sheetRecordId)) {
-      existing = sameKey[0];
-    }
-  }
-  // A source URL can safely bridge title/author edits if it uniquely identifies
-  // one row in this sheet. Position alone is intentionally never an identity.
-  if (!existing && sourceImageUrl) {
-    const sameSource = await prisma.content.findMany({ where: { sheetName, sourceImageUrl }, select, take: 2 });
-    if (sameSource.length === 1 && (!sameSource[0].sheetRecordId || sameSource[0].sheetRecordId === sheetRecordId)) {
-      existing = sameSource[0];
-    }
-  }
-
-  let uploadedImageUrl: string | null = null;
-  const imageIdentity = sheetRecordId ?? existing?.id ?? stableKey;
-  const sourceIsExpiring = isExpiringGoogleImageUrl(sourceImageUrl);
-  const currentImageIsAvailable = sourceImageUrl && existing?.imageUrl && !sourceIsExpiring
-    ? await isCloudinaryImageAvailable(existing.imageUrl)
-    : true;
-  const shouldUpload = Boolean(sourceImageUrl && (
-    sourceImageUrl !== existing?.sourceImageUrl || !currentImageIsAvailable || sourceIsExpiring
-  ));
-  if (sourceImageUrl && shouldUpload) {
-    try {
-      uploadedImageUrl = await uploadImageFromUrl(sourceImageUrl, imageIdentity, existing?.imageUrl);
-    } catch (error) {
-      console.error(`[junai-sync][${sheetName}#${sheetRow}] cover upload failed`, error);
-    }
-  }
-  const imageUrl = resolveFinalImageUrl({
-    existingImageUrl: existing?.imageUrl,
-    existingSourceImageUrl: existing?.sourceImageUrl,
-    existingImageIsAvailable: currentImageIsAvailable,
-    sourceImageUrl,
-    uploadedImageUrl,
-  });
-
-  const data = {
-    ...(sheetRecordId ? { sheetRecordId } : {}),
-    stableKey,
-    contentKey,
-    sheetName,
-    sheetRow,
+  const contentFields = {
     type: mapping.type as ContentType,
     title,
-    imageUrl,
-    sourceImageUrl,
+    author,
+    doujinshiTitle: specialData.doujinshiTitle ?? null,
+    doujinka: specialData.doujinka ?? null,
+    fanficTitle: specialData.fanficTitle ?? null,
+    cp: specialData.cp ?? null,
+    originalWork: specialData.originalWork ?? null,
     purityTags: parseMultiValue(getCell(headers, row, COMMON_COLS.purityTags)),
     status: normalizeStatus(getCell(headers, row, COMMON_COLS.status)),
     noteTags: parseMultiValue(getCell(headers, row, COMMON_COLS.noteTags)),
     warningTags: parseMultiValue(getCell(headers, row, COMMON_COLS.warningTags)),
     genres: cleanGenreTags([getCell(headers, row, mapping.genreCols)]),
     summary: getCell(headers, row, COMMON_COLS.summary),
-    rawData,
     whereToAccess: normalizeAccessUrl(getCell(headers, row, mapping.accessCols)),
-    ...specialData,
+    xuatBan: specialData.xuatBan ?? null,
   };
-
-  if (existing) {
-    await prisma.content.update({ where: { id: existing.id }, data });
-  } else {
-    await prisma.content.create({ data });
+  const normalizedData = normalizedContentData({
+    type: contentFields.type,
+    title: contentFields.title,
+    author: contentFields.author,
+    doujinshiTitle: contentFields.doujinshiTitle ?? null,
+    doujinka: contentFields.doujinka ?? null,
+    fanficTitle: contentFields.fanficTitle ?? null,
+    cp: contentFields.cp ?? null,
+    originalWork: contentFields.originalWork ?? null,
+    purityTags: contentFields.purityTags,
+    status: contentFields.status,
+    noteTags: contentFields.noteTags,
+    warningTags: contentFields.warningTags,
+    genres: contentFields.genres,
+    summary: contentFields.summary,
+    xuatBan: contentFields.xuatBan ?? null,
+    whereToAccess: contentFields.whereToAccess,
+  });
+  const metadataFingerprint = buildMetadataFingerprint(normalizedData);
+  let imageFingerprint = buildImageFingerprint(sourceImageUrl);
+  const snapshot = await prisma.sheetRowSnapshot.upsert({
+    where: { syncRunId_sourceRow: { syncRunId, sourceRow: sheetRow } },
+    create: {
+      syncRunId,
+      spreadsheetId,
+      sheetId,
+      sheetName,
+      sourceRow: sheetRow,
+      rowFingerprint,
+      metadataFingerprint,
+      imageFingerprint,
+      rawData: {
+        headers,
+        values: row,
+        formulas: overrideIsCurrent ? imageOverride?.formulas ?? [] : [],
+        content: rawData,
+      },
+      normalizedData,
+      imageData: {
+        rawValue: rawImageValue,
+        formula: imageFormula,
+        sourceUrl: sourceImageUrl,
+        detected: imageOverride?.imageDetected ?? Boolean(rawImageValue),
+        resolved: Boolean(sourceImageUrl && (!imageOverride || overrideIsCurrent)),
+        overrideFingerprint: imageOverride?.rowFingerprint ?? null,
+      },
+      status: "staged",
+    },
+    update: {},
+  });
+  const candidates = await findIdentityCandidates({
+    spreadsheetId,
+    sheetId,
+    sheetName,
+    rowFingerprint,
+    metadataFingerprint,
+    normalizedData,
+  });
+  const resolution = resolveIdentity(rowFingerprint, metadataFingerprint, candidates, duplicateInSource);
+  if (resolution.kind === "review") {
+    const identityKey = buildReviewIdentityKey(rowFingerprint, sheetRow, duplicateInSource);
+    const priorReview = await prisma.sheetSyncReview.findUnique({
+      where: { spreadsheetId_sheetId_identityKey: { spreadsheetId, sheetId, identityKey } },
+      select: { id: true, status: true },
+    });
+    if (priorReview?.status === "ignored") {
+      await prisma.sheetRowSnapshot.update({ where: { id: snapshot.id }, data: { status: "ignored" } });
+      return "skipped";
+    }
+    await prisma.sheetRowSnapshot.update({ where: { id: snapshot.id }, data: { status: "review" } });
+    const reviewData = {
+      snapshotId: snapshot.id,
+      spreadsheetId,
+      sheetId,
+      identityKey,
+      reason: resolution.reason,
+      candidateContentIds: [...new Set(candidates.map((candidate) => candidate.contentId))],
+    };
+    if (priorReview) {
+      await prisma.sheetSyncReview.update({
+        where: { id: priorReview.id },
+        data: { ...reviewData, status: "pending" },
+      });
+    } else {
+      await prisma.sheetSyncReview.create({ data: reviewData });
+    }
+    return "review";
   }
-  if (existing?.sourceImageUrl !== sourceImageUrl && existing?.imageUrl && existing.imageUrl !== imageUrl) {
+
+  const existing = await prisma.content.findUnique({
+    where: { id: resolution.contentId },
+    select: { id: true, imageUrl: true, sourceImageUrl: true },
+  });
+  if (!existing) {
+    await recordSyncError(syncRunId, sheetRow, "identity_content_missing", "The matched Content no longer exists.", { contentId: resolution.contentId });
+    return "review";
+  }
+
+  let uploadedImageUrl: string | null = null;
+  let acceptedSourceImageUrl: string | null = null;
+  let imageError: string | null = null;
+  const activeImageIsAvailable = existing.imageUrl
+    ? await isCloudinaryImageAvailable(existing.imageUrl)
+    : false;
+  const sourceNeedsUpload = Boolean(sourceImageUrl && (
+    sourceImageUrl !== existing.sourceImageUrl ||
+    isExpiringGoogleImageUrl(sourceImageUrl) ||
+    !activeImageIsAvailable
+  ));
+  if (sourceNeedsUpload && sourceImageUrl) {
     try {
-      await deleteCloudinaryImage(existing.imageUrl);
+      const upload = await uploadImageFromUrlWithHash(sourceImageUrl, existing.id, existing.imageUrl);
+      if (upload) {
+        uploadedImageUrl = upload.url;
+        imageFingerprint = upload.contentHash;
+        acceptedSourceImageUrl = sourceImageUrl;
+      }
+      else imageError = "Image storage is not configured; the active cover was preserved.";
     } catch (error) {
-      console.error(`[junai-sync][${sheetName}#${sheetRow}] previous Cloudinary cover cleanup failed`, error);
+      imageError = error instanceof Error ? error.message : "Image validation or upload failed.";
     }
   }
-  return true;
+  if (imageOverride && !overrideIsCurrent) {
+    imageError = "Embedded image override did not match the row snapshot.";
+  } else if ((rawImageValue || imageOverride?.imageDetected) && !sourceImageUrl) {
+    imageError = "Image value could not be resolved to a URL.";
+  } else if (imageFormula && /IMAGE\s*\(/i.test(imageFormula) && !sourceImageUrl) {
+    imageError = "IMAGE() formula did not resolve to a usable source URL.";
+  }
+  if (imageError) {
+    await recordSyncError(syncRunId, sheetRow, "image_unresolved", imageError, { sourceImageUrl });
+  }
+  await prisma.sheetRowSnapshot.update({
+    where: { id: snapshot.id },
+    data: {
+      contentId: existing.id,
+      status: "matched",
+      imageFingerprint,
+      imageData: {
+        rawValue: rawImageValue,
+        formula: imageFormula,
+        sourceUrl: acceptedSourceImageUrl ?? sourceImageUrl,
+        detected: imageOverride?.imageDetected ?? Boolean(rawImageValue),
+        resolved: Boolean(sourceImageUrl && (!imageOverride || overrideIsCurrent)),
+        overrideFingerprint: imageOverride?.rowFingerprint ?? null,
+        validatedImageUrl: uploadedImageUrl,
+        contentHash: uploadedImageUrl ? imageFingerprint : null,
+        error: imageError,
+      },
+    },
+  });
+  return "saved";
+}
+
+function snapshotJsonRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function snapshotRawData(value: unknown): Record<string, string | null> {
+  const record = snapshotJsonRecord(value);
+  const content = snapshotJsonRecord(record.content);
+  return Object.fromEntries(
+    Object.entries(content).map(([key, item]) => [key, typeof item === "string" ? item : null]),
+  );
+}
+
+async function finalizeSyncRun(syncRunId: string) {
+  return prisma.$transaction(async (tx) => {
+    const run = await tx.sheetSyncRun.findUnique({ where: { id: syncRunId } });
+    if (!run) throw new Error(`Sync run ${syncRunId} disappeared before finalization.`);
+    if (run.status !== "running") return run.status;
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`${run.spreadsheetId}:${run.sheetId}:sync-run`}))`;
+    const latest = await tx.sheetSyncRun.findFirst({
+      where: { spreadsheetId: run.spreadsheetId, sheetId: run.sheetId },
+      orderBy: { generation: "desc" },
+      select: { generation: true },
+    });
+    if (!shouldCommitGeneration(run.generation, latest?.generation ?? run.generation)) {
+      await tx.sheetSyncRun.update({
+        where: { id: run.id },
+        data: { status: "stale", errorMessage: "A newer sync run superseded this snapshot." },
+      });
+      return "stale";
+    }
+
+    const snapshots = await tx.sheetRowSnapshot.findMany({
+      where: { syncRunId: run.id, status: "matched", contentId: { not: null } },
+      orderBy: { sourceRow: "asc" },
+    });
+    for (const snapshot of snapshots) {
+      if (!snapshot.contentId) continue;
+      const current = await tx.content.findUnique({
+        where: { id: snapshot.contentId },
+        select: { id: true, imageUrl: true, sourceImageUrl: true, sheetRow: true, contentKey: true, rawData: true },
+      });
+      if (!current) {
+        await tx.sheetSyncError.create({
+          data: {
+            syncRunId: run.id,
+            sourceRow: snapshot.sourceRow,
+            code: "identity_content_missing",
+            message: "The matched Content no longer exists at finalization.",
+            details: { contentId: snapshot.contentId },
+          },
+        });
+        continue;
+      }
+
+      const imageData = snapshotJsonRecord(snapshot.imageData);
+      const validatedImageUrl = typeof imageData.validatedImageUrl === "string"
+        ? imageData.validatedImageUrl
+        : null;
+      const sourceImageUrl = typeof imageData.sourceUrl === "string" ? imageData.sourceUrl : null;
+      const currentIdentity = await tx.sheetIdentityRegistry.findUnique({
+        where: {
+          spreadsheetId_sheetId_contentId: {
+            spreadsheetId: snapshot.spreadsheetId,
+            sheetId: snapshot.sheetId,
+            contentId: current.id,
+          },
+        },
+        select: { imageFingerprint: true },
+      });
+      const committedImageFingerprint = typeof imageData.contentHash === "string"
+        ? imageData.contentHash
+        : currentIdentity?.imageFingerprint ?? null;
+      const imageChanged = Boolean(validatedImageUrl) &&
+        (current.imageUrl !== validatedImageUrl || current.sourceImageUrl !== sourceImageUrl);
+      const contentKey = buildContentKey(snapshot.sheetName, snapshot.sourceRow);
+      const contentRawData = snapshotRawData(snapshot.rawData);
+      const contentChanged = current.sheetRow !== snapshot.sourceRow ||
+        current.contentKey !== contentKey ||
+        fingerprint(current.rawData) !== fingerprint(contentRawData) ||
+        imageChanged;
+      if (contentChanged) {
+        await tx.content.update({
+          where: { id: current.id },
+          data: {
+            contentKey,
+            sheetRow: snapshot.sourceRow,
+            rawData: contentRawData,
+            ...(imageChanged ? { imageUrl: validatedImageUrl, sourceImageUrl } : {}),
+          },
+        });
+      }
+      if (imageChanged) {
+        await tx.contentImageHistory.create({
+          data: {
+            contentId: current.id,
+            previousImageUrl: current.imageUrl,
+            nextImageUrl: validatedImageUrl,
+            previousSourceUrl: current.sourceImageUrl,
+            nextSourceUrl: sourceImageUrl,
+            imageFingerprint: typeof imageData.contentHash === "string" ? imageData.contentHash : snapshot.imageFingerprint,
+            snapshotId: snapshot.id,
+          },
+        });
+      }
+      await tx.sheetIdentityRegistry.upsert({
+        where: {
+          spreadsheetId_sheetId_contentId: {
+            spreadsheetId: snapshot.spreadsheetId,
+            sheetId: snapshot.sheetId,
+            contentId: current.id,
+          },
+        },
+        create: {
+          spreadsheetId: snapshot.spreadsheetId,
+          sheetId: snapshot.sheetId,
+          sheetName: snapshot.sheetName,
+          contentId: current.id,
+          rowFingerprint: snapshot.rowFingerprint,
+          metadataFingerprint: snapshot.metadataFingerprint,
+          imageFingerprint: committedImageFingerprint,
+          latestSnapshotId: snapshot.id,
+          latestGeneration: run.generation,
+        },
+        update: {
+          sheetName: snapshot.sheetName,
+          rowFingerprint: snapshot.rowFingerprint,
+          metadataFingerprint: snapshot.metadataFingerprint,
+          imageFingerprint: committedImageFingerprint,
+          latestSnapshotId: snapshot.id,
+          latestGeneration: run.generation,
+          lastSeenAt: new Date(),
+        },
+      });
+      await tx.sheetSyncReview.updateMany({
+        where: {
+          spreadsheetId: snapshot.spreadsheetId,
+          sheetId: snapshot.sheetId,
+          identityKey: snapshot.rowFingerprint,
+          status: "pending",
+        },
+        data: {
+          status: "resolved",
+          resolution: "automatic-exact-match",
+          resolvedContentId: current.id,
+          resolvedAt: new Date(),
+        },
+      });
+    }
+    await tx.sheetSyncRun.update({
+      where: { id: run.id },
+      data: {
+        status: "completed",
+        processedRows: snapshots.length,
+        savedRows: snapshots.length,
+        reviewRows: await tx.sheetSyncReview.count({ where: { snapshot: { syncRunId: run.id } } }),
+        completedAt: new Date(),
+      },
+    });
+    return "completed";
+  }, { timeout: 120_000 });
 }
 
 async function getSheetsClient() {
@@ -405,29 +882,67 @@ export async function syncSheetBatch(
   sheetName: SheetName,
   batchStart: number,
   batchSize: number = DEFAULT_BATCH_SIZE,
-  imageSourceOverrides: ReadonlyMap<string, string> = new Map(),
+  rowSnapshots: ReadonlyMap<number, RowSnapshotInput> = new Map(),
+  requestedRunId?: string,
+  source = "apps-script",
 ): Promise<SyncBatchResult> {
   const scope = `${sheetName}#${batchStart}`;
   const mapping = SHEET_MAPPING[sheetName];
   if (!mapping) throw new Error(`Unknown sheet: ${sheetName}`);
+  if (!Number.isSafeInteger(batchStart) || batchStart < 0 || !Number.isSafeInteger(batchSize) || batchSize < 1) {
+    throw new Error("Invalid sync batch range.");
+  }
 
   log(scope, "batch start", { batchStart, batchSize });
 
   const sheets = await getSheetsClient();
+  const metadata = await sheets.spreadsheets.get({
+    spreadsheetId: SPREADSHEET_ID,
+    fields: "sheets.properties(sheetId,title)",
+  });
+  const sheetProperties = metadata.data.sheets?.map((item) => item.properties)
+    .find((item) => item?.title === sheetName);
+  if (!sheetProperties || typeof sheetProperties.sheetId !== "number") {
+    throw new Error(`Sheet metadata not found for ${sheetName}.`);
+  }
+  const sheetId = sheetProperties.sheetId;
 
   const res = await sheets.spreadsheets.values.get({
+    spreadsheetId: SPREADSHEET_ID,
+    range: `${escapeSheetName(sheetName)}!A:ZZ`,
+    valueRenderOption: "FORMATTED_VALUE",
+    dateTimeRenderOption: "FORMATTED_STRING",
+  });
+
+  const formulaResponse = await sheets.spreadsheets.values.get({
     spreadsheetId: SPREADSHEET_ID,
     range: `${escapeSheetName(sheetName)}!A:ZZ`,
     valueRenderOption: "FORMULA",
     dateTimeRenderOption: "FORMATTED_STRING",
   });
-
-  const rows = res.data.values ?? [];
+  const formattedRows = (res.data.values ?? []).map((row) => row.map((value) => String(value ?? "")));
+  const formulaRows = (formulaResponse.data.values ?? []).map((row) => row.map((value) => String(value ?? "")));
+  const rows = Array.from({ length: Math.max(formattedRows.length, formulaRows.length) }, (_, rowIndex) => {
+    const formatted = formattedRows[rowIndex] ?? [];
+    const formulas = formulaRows[rowIndex] ?? [];
+    return Array.from({ length: Math.max(formatted.length, formulas.length) }, (_, columnIndex) => formatted[columnIndex] ?? "");
+  });
+  const verificationResponse = await sheets.spreadsheets.values.get({
+    spreadsheetId: SPREADSHEET_ID,
+    range: `${escapeSheetName(sheetName)}!A:ZZ`,
+    valueRenderOption: "FORMATTED_VALUE",
+    dateTimeRenderOption: "FORMATTED_STRING",
+  });
+  const verifiedRows = (verificationResponse.data.values ?? []).map((row) => row.map((value) => String(value ?? "")));
+  if (fingerprint(rows) !== fingerprint(verifiedRows)) {
+    throw new Error(`Sheet changed while the source snapshot was being read for ${sheetName}; no batch was staged.`);
+  }
   log(scope, "rows fetched", { totalRawRows: rows.length });
 
   if (rows.length === 0) {
     return {
       ok: true,
+      syncRunId: null,
       sheetName,
       headerRowNumber: 0,
       dataStartRowNumber: 0,
@@ -451,17 +966,62 @@ export async function syncSheetBatch(
   } = detectHeaderRow(rows, mapping, sheetName);
 
   if (bestScore < 2) {
-    log(scope, "warning low header score", {
-      headerRowNumber,
-      bestScore,
-      expectedAtRow3: rows[HEADER_ROW_NUMBER - 1]?.slice(0, 12),
-    });
+    throw new Error(`Could not confidently identify the header row in ${sheetName}; no rows were synchronized.`);
   }
 
   const dataRows = rows.slice(dataStartRowIndex);
+  const canonicalRows = dataRows.map((row, rowIndex) => row.map((value, columnIndex) => {
+    const formula = formulaRows[dataStartRowIndex + rowIndex]?.[columnIndex] ?? "";
+    return formula.startsWith("=") ? formula : value;
+  }));
+  const snapshotFingerprint = fingerprint([headers, canonicalRows]);
+  const requestRunId = requestedRunId?.trim() || randomUUID();
+  if (requestRunId.length > 120 || !/^[a-zA-Z0-9._:-]+$/.test(requestRunId)) {
+    throw new Error("Invalid sync run ID.");
+  }
+  const syncRunId = `${requestRunId}:${sheetId}`;
+  const syncRun = await ensureSyncRun({
+    id: syncRunId,
+    spreadsheetId: SPREADSHEET_ID,
+    sheetId,
+    sheetName,
+    snapshotFingerprint,
+    expectedRows: dataRows.length,
+    source,
+  });
+  if (batchStart > syncRun.processedRows) {
+    await prisma.sheetSyncRun.update({
+      where: { id: syncRun.id },
+      data: { status: "failed", errorMessage: `Batch gap detected: expected at most ${syncRun.processedRows}, received ${batchStart}.` },
+    });
+    throw new Error(`Sync batch gap for ${sheetName}; expected batch offset ${syncRun.processedRows}, received ${batchStart}.`);
+  }
+  if (syncRun.status === "completed") {
+    return {
+      ok: true, syncRunId, sheetName, headerRowNumber, dataStartRowNumber, batchStart, batchSize,
+      totalRows: dataRows.length, done: true, nextBatch: null,
+      processedRows: 0, savedRows: 0, skippedRows: 0,
+    };
+  }
   const totalRows = dataRows.length;
   const end = Math.min(batchStart + batchSize, totalRows);
   const batchRows = dataRows.slice(batchStart, end);
+  const firstBatchSourceRow = dataStartRowNumber + batchStart;
+  const lastBatchSourceRow = firstBatchSourceRow + batchRows.length - 1;
+  for (const sourceRow of rowSnapshots.keys()) {
+    if (sourceRow < firstBatchSourceRow || sourceRow > lastBatchSourceRow) {
+      throw new Error(`Row snapshot source row ${sourceRow} is outside the current ${sheetName} batch.`);
+    }
+    if (rowSnapshots.get(sourceRow)?.formulas.length !== headers.length) {
+      throw new Error(`Row snapshot formula width does not match ${sheetName} headers at source row ${sourceRow}.`);
+    }
+  }
+  const duplicateKeys = new Map<string, number>();
+  const metadataKeys = dataRows.map((row) => {
+    const key = metadataFingerprintForRow(mapping, headers, row);
+    duplicateKeys.set(key, (duplicateKeys.get(key) ?? 0) + 1);
+    return key;
+  });
 
   log(scope, "batch resolved", {
     headerRowNumber,
@@ -475,32 +1035,69 @@ export async function syncSheetBatch(
   let processedRows = 0;
   let savedRows = 0;
   let skippedRows = 0;
+  let reviewRows = 0;
 
   for (let i = 0; i < batchRows.length; i++) {
     const row = batchRows[i];
     const sheetRow = dataStartRowIndex + batchStart + i + 1;
     processedRows += 1;
-    const rowRecordId = getCell(headers, row, ["record_id", "Record ID", "record id"]);
-    const sourceImageUrlOverride = (rowRecordId ? imageSourceOverrides.get(`id:${rowRecordId}`) : undefined)
-      ?? imageSourceOverrides.get(`row:${sheetRow}`);
-    const saved = await syncContentRow({ sheetName, mapping, headers, row, sheetRow, sourceImageUrlOverride });
-    if (saved) savedRows += 1;
+    const imageOverride = rowSnapshots.get(sheetRow);
+    if (imageOverride && imageOverride.sourceRow !== sheetRow) {
+      await recordSyncError(syncRunId, sheetRow, "invalid_image_row_reference", "Image override source row did not match its payload row.");
+      reviewRows += 1;
+      continue;
+    }
+    const result = await syncContentRow({
+      sheetName,
+      mapping,
+      headers,
+      row,
+      fingerprintRow: canonicalRows[batchStart + i] ?? row,
+      sheetRow,
+      spreadsheetId: SPREADSHEET_ID,
+      sheetId,
+      syncRunId,
+      imageOverride,
+      duplicateInSource: (duplicateKeys.get(metadataKeys[batchStart + i]) ?? 0) > 1,
+    });
+    if (result === "saved") savedRows += 1;
+    else if (result === "review") reviewRows += 1;
     else skippedRows += 1;
   }
 
   const done = end >= totalRows;
   const nextBatch = done ? null : batchStart + batchSize;
+  const [savedSnapshotCount, reviewSnapshotCount] = await Promise.all([
+    prisma.sheetRowSnapshot.count({ where: { syncRunId, status: "matched" } }),
+    prisma.sheetSyncReview.count({ where: { snapshot: { syncRunId } } }),
+  ]);
+  await prisma.sheetSyncRun.update({
+    where: { id: syncRunId },
+    data: {
+      processedRows: end,
+      savedRows: savedSnapshotCount,
+      reviewRows: reviewSnapshotCount,
+    },
+  });
+  if (done) {
+    const status = await finalizeSyncRun(syncRunId);
+    if (status !== "completed") {
+      throw new Error(`Sync run ${syncRunId} ended with status ${status}; no final snapshot was committed.`);
+    }
+  }
 
   log(scope, "batch done", {
     processedRows,
     savedRows,
     skippedRows,
+    reviewRows,
     done,
     nextBatch,
   });
 
   return {
     ok: true,
+    syncRunId,
     sheetName,
     headerRowNumber,
     dataStartRowNumber,
@@ -515,55 +1112,6 @@ export async function syncSheetBatch(
   };
 }
 
-export async function syncSheetRecords(sheetName: SheetName, recordIds: string[]) {
-  const mapping = SHEET_MAPPING[sheetName];
-  if (!mapping) throw new Error(`Unknown sheet: ${sheetName}`);
-  const wanted = new Set(recordIds.map((id) => id.trim()).filter(Boolean));
-  if (!wanted.size) return { sheetName, requested: 0, saved: 0, missing: 0 };
-
-  const sheets = await getSheetsClient();
-  const headerResponse = await sheets.spreadsheets.values.get({
-    spreadsheetId: SPREADSHEET_ID,
-    range: `${escapeSheetName(sheetName)}!A1:ZZ10`,
-    valueRenderOption: "FORMULA",
-    dateTimeRenderOption: "FORMATTED_STRING",
-  });
-  const headRows = headerResponse.data.values ?? [];
-  if (!headRows.length) return { sheetName, requested: wanted.size, saved: 0, missing: wanted.size };
-  const { headers, dataStartRowNumber } = detectHeaderRow(headRows, mapping, sheetName);
-  const recordIdIndex = findHeaderIndex(headers, ["record_id", "Record ID", "record id"]);
-  if (recordIdIndex < 0) throw new Error(`Missing record_id column in sheet ${sheetName}`);
-
-  const recordIdColumn = columnLetter(recordIdIndex);
-  const idResponse = await sheets.spreadsheets.values.get({
-    spreadsheetId: SPREADSHEET_ID,
-    range: `${escapeSheetName(sheetName)}!${recordIdColumn}${dataStartRowNumber}:${recordIdColumn}`,
-    valueRenderOption: "UNFORMATTED_VALUE",
-  });
-  const rowById = new Map<string, number>();
-  for (const [offset, row] of (idResponse.data.values ?? []).entries()) {
-    const id = String(row?.[0] ?? "").trim();
-    if (wanted.has(id)) rowById.set(id, dataStartRowNumber + offset);
-  }
-
-  if (!rowById.size) return { sheetName, requested: wanted.size, saved: 0, missing: wanted.size };
-  const foundEntries = [...rowById.entries()];
-  const ranges = foundEntries.map(([, physicalRow]) => `${escapeSheetName(sheetName)}!A${physicalRow}:ZZ${physicalRow}`);
-  const rowResponse = await sheets.spreadsheets.values.batchGet({
-    spreadsheetId: SPREADSHEET_ID,
-    ranges,
-    valueRenderOption: "FORMULA",
-    dateTimeRenderOption: "FORMATTED_STRING",
-  });
-  let saved = 0;
-  for (let index = 0; index < foundEntries.length; index++) {
-    const [, sheetRow] = foundEntries[index];
-    const row = rowResponse.data.valueRanges?.[index]?.values?.[0] ?? [];
-    if (await syncContentRow({ sheetName, mapping, headers, row, sheetRow })) saved++;
-  }
-  return { sheetName, requested: wanted.size, saved, missing: wanted.size - rowById.size };
-}
-
 export async function syncWorkbookChunk(
   cursor?: Partial<SyncCursor> | null,
   maxBatchesPerRun: number = 2,
@@ -571,6 +1119,7 @@ export async function syncWorkbookChunk(
 ): Promise<SyncWorkbookChunkResult> {
   let sheetIndex = Math.max(0, cursor?.sheetIndex ?? 0);
   let batchStart = Math.max(0, cursor?.batchStart ?? 0);
+  let runId = cursor?.runId ?? randomUUID();
 
   const sheets: SyncBatchResult[] = [];
   let batchesRun = 0;
@@ -594,7 +1143,7 @@ export async function syncWorkbookChunk(
       batchesRun,
     });
 
-    const result = await syncSheetBatch(sheetName, batchStart, batchSize);
+    const result = await syncSheetBatch(sheetName, batchStart, batchSize, new Map(), runId, "vercel-cron");
     sheets.push(result);
 
     batchesRun += 1;
@@ -605,6 +1154,7 @@ export async function syncWorkbookChunk(
     if (result.done || result.nextBatch === null) {
       sheetIndex += 1;
       batchStart = 0;
+      runId = randomUUID();
       continue;
     }
 
@@ -612,7 +1162,7 @@ export async function syncWorkbookChunk(
   }
 
   const done = sheetIndex >= SHEET_NAMES.length;
-  const nextCursor = done ? null : { sheetIndex, batchStart };
+  const nextCursor = done ? null : { sheetIndex, batchStart, runId };
 
   log("workbook", "chunk done", {
     done,
@@ -645,12 +1195,16 @@ export async function syncWorkbook() {
 
   for (const sheetName of SHEET_NAMES) {
     let batchStart = 0;
+    const runId = randomUUID();
 
     while (true) {
       const result = await syncSheetBatch(
         sheetName,
         batchStart,
-        DEFAULT_BATCH_SIZE
+        DEFAULT_BATCH_SIZE,
+        new Map(),
+        runId,
+        "manual-api",
       );
       summary.sheets.push(result);
 

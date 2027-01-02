@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import {
+  buildMetadataFingerprint,
+  buildReviewIdentityKey,
+  buildRowFingerprint,
+  isRowSnapshotCurrent,
+  preserveLastKnownGoodImage,
+  resolveIdentity,
+  shouldCommitGeneration,
+} from "../src/lib/sheet-sync-integrity";
+import { isSupportedImageBuffer } from "../src/lib/image-uploader";
+
+const metadataA = buildMetadataFingerprint({ title: "Story A", author: "Writer A", genres: ["drama"] });
+const rowA = buildRowFingerprint(["Title", "Author", "Cover"], ["Story A", "Writer A", "https://img/a.jpg"]);
+const rowB = buildRowFingerprint(["Title", "Author", "Cover"], ["Story B", "Writer B", "https://img/b.jpg"]);
+
+test("moving a complete row preserves the matched Content ID", () => {
+  const movedRow = buildRowFingerprint(["Title", "Author", "Cover"], ["Story A", "Writer A", "https://img/a.jpg"]);
+  assert.equal(movedRow, rowA);
+  assert.deepEqual(resolveIdentity(movedRow, metadataA, [
+    { contentId: "content-a", rowFingerprint: rowA, metadataFingerprint: metadataA },
+  ], false), { kind: "matched", contentId: "content-a", reason: "exact-row" });
+});
+
+test("an image-only change matches only the unique exact metadata identity", () => {
+  const newImageRow = buildRowFingerprint(["Title", "Author", "Cover"], ["Story A", "Writer A", "https://img/a2.jpg"]);
+  assert.deepEqual(resolveIdentity(newImageRow, metadataA, [
+    { contentId: "content-a", rowFingerprint: rowA, metadataFingerprint: metadataA },
+  ], false), { kind: "matched", contentId: "content-a", reason: "exact-metadata" });
+});
+
+test("a title change without confirmed history is sent to review", () => {
+  const changedRow = buildRowFingerprint(["Title", "Author", "Cover"], ["Story A revised", "Writer A", "https://img/a.jpg"]);
+  const changedMetadata = buildMetadataFingerprint({ title: "Story A revised", author: "Writer A", genres: ["drama"] });
+  assert.equal(resolveIdentity(changedRow, changedMetadata, [
+    { contentId: "content-a", rowFingerprint: rowA, metadataFingerprint: metadataA },
+  ], false).kind, "review");
+});
+
+test("a fully changed row is not guessed to be an existing Content", () => {
+  const changed = buildMetadataFingerprint({ title: "Unrelated", author: "Unknown", genres: ["other"] });
+  assert.deepEqual(resolveIdentity(rowB, changed, [], false), { kind: "review", reason: "unrecognized" });
+});
+
+test("missing source rows do not imply Content deletion", () => {
+  const source = readFileSync(new URL("../src/lib/sync-sheets.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /prisma\.content\.(delete|deleteMany)\s*\(/);
+  assert.doesNotMatch(source, /tx\.content\.(delete|deleteMany)\s*\(/);
+});
+
+test("duplicate source rows are never auto-merged", () => {
+  assert.deepEqual(resolveIdentity(rowA, metadataA, [
+    { contentId: "content-a", rowFingerprint: rowA, metadataFingerprint: metadataA },
+  ], true), { kind: "review", reason: "duplicate-source-row" });
+});
+
+test("an unvalidated image keeps the last-known-good cover", () => {
+  assert.equal(preserveLastKnownGoodImage("https://cdn/current.jpg", null), "https://cdn/current.jpg");
+});
+
+test("HTML responses are rejected instead of being treated as image files", () => {
+  assert.equal(isSupportedImageBuffer(Buffer.from("<html>404</html>")), false);
+  assert.equal(isSupportedImageBuffer(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), true);
+});
+
+test("a changed row fingerprint detects an inconsistent batch snapshot", () => {
+  const changed = buildRowFingerprint(["Title", "Author", "Cover"], ["Story A", "Changed author", "https://img/a.jpg"]);
+  assert.equal(isRowSnapshotCurrent(rowA, changed), false);
+});
+
+test("a newer sync generation prevents an older sync from committing", () => {
+  assert.equal(shouldCommitGeneration(8, 9), false);
+  assert.equal(shouldCommitGeneration(9, 9), true);
+});
+
+test("an older image upload result cannot overwrite a newer sync generation", () => {
+  const olderResultMayCommit = shouldCommitGeneration(4, 5);
+  assert.equal(olderResultMayCommit, false);
+});
+
+test("repeated exact snapshots resolve to the same Content without creating a new identity", () => {
+  const candidates = [
+    { contentId: "content-a", rowFingerprint: rowA, metadataFingerprint: metadataA },
+    { contentId: "content-a", rowFingerprint: rowA, metadataFingerprint: metadataA },
+  ];
+  assert.deepEqual(resolveIdentity(rowA, metadataA, candidates, false), {
+    kind: "matched",
+    contentId: "content-a",
+    reason: "exact-row",
+  });
+});
+
+test("repeated ambiguous rows reuse a review identity without treating row position as durable identity", () => {
+  assert.equal(buildReviewIdentityKey(rowA, 12, false), buildReviewIdentityKey(rowA, 87, false));
+  assert.notEqual(buildReviewIdentityKey(rowA, 12, true), buildReviewIdentityKey(rowA, 87, true));
+});
+
+test("Apps Script contains no spreadsheet write operations and row images are scoped by source row", () => {
+  const script = readFileSync(new URL("../Code.gs", import.meta.url), "utf8");
+  assert.doesNotMatch(script, /\.(setValue|setValues|clear|appendRow|insertRow|deleteRow|sort|protect|setFormula|batchUpdate)\s*\(/i);
+  assert.match(script, /sourceRow:\s*firstRow\s*\+\s*index/);
+  assert.match(script, /rowFingerprint:\s*buildJunaiRowFingerprint_/);
+  assert.match(readFileSync(new URL("../src/lib/sync-sheets.ts", import.meta.url), "utf8"), /spreadsheets\.readonly/);
+});

@@ -15,10 +15,11 @@ const JUNAI_FIRST_DATA_ROW = 4;
 const JUNAI_HEADER_ROW = 3;
 
 function configureJunaiSync(productionOrigin, cronSecret) {
+  if (arguments.length === 0) return configureJunaiSyncFromPrompt();
   const origin = String(productionOrigin || "").trim().replace(/\/$/, "");
   const secret = String(cronSecret || "").trim();
   if (!origin.startsWith("https://") || !secret) {
-    throw new Error("Provide the deployed https origin and the Vercel CRON_SECRET.");
+    throw new Error("Enter the deployed HTTPS origin and Vercel CRON_SECRET in the configuration prompts.");
   }
   PropertiesService.getScriptProperties().setProperties({
     [JUNAI_ORIGIN_KEY]: origin,
@@ -42,7 +43,10 @@ function configureJunaiSyncFromPrompt() {
   );
   if (secretPrompt.getSelectedButton() !== ui.Button.OK) return;
 
-  configureJunaiSync(originPrompt.getResponseText(), secretPrompt.getResponseText());
+  const origin = originPrompt.getResponseText().trim();
+  const secret = secretPrompt.getResponseText().trim();
+  if (!origin || !secret) throw new Error("Both the deployed HTTPS origin and CRON_SECRET are required.");
+  configureJunaiSync(origin, secret);
   ui.alert("Junai sync configuration saved.");
 }
 
@@ -67,15 +71,8 @@ function handleJunaiEdit(event) {
   const sheet = event.range.getSheet();
   const sheetName = sheet.getName();
   if (!JUNAI_SHEETS.includes(sheetName)) return;
-
-  const first = Math.max(JUNAI_FIRST_DATA_ROW, event.range.getRow());
-  const last = event.range.getLastRow();
-  const batches = new Set();
-  for (let row = first; row <= last; row++) {
-    batches.add(Math.floor((row - JUNAI_FIRST_DATA_ROW) / JUNAI_BATCH_SIZE) * JUNAI_BATCH_SIZE);
-  }
-  for (const batchStart of batches) syncOneSheetBatch_(sheet, batchStart);
   PropertiesService.getScriptProperties().deleteProperty(JUNAI_CURSOR_KEY);
+  return continueJunaiSync();
 }
 
 function handleJunaiChange(event) {
@@ -94,7 +91,8 @@ function continueJunaiSync() {
   if (!lock.tryLock(1000)) return { ok: true, skipped: "another sync is running" };
   try {
     const properties = PropertiesService.getScriptProperties();
-    let cursor = JSON.parse(properties.getProperty(JUNAI_CURSOR_KEY) || "null") || { sheetIndex: 0, batchStart: 0 };
+    let cursor = JSON.parse(properties.getProperty(JUNAI_CURSOR_KEY) || "null")
+      || { sheetIndex: 0, batchStart: 0, runId: Utilities.getUuid() };
     let batchesRun = 0;
     while (cursor.sheetIndex < JUNAI_SHEETS.length && batchesRun < 8) {
       const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(JUNAI_SHEETS[cursor.sheetIndex]);
@@ -102,52 +100,58 @@ function continueJunaiSync() {
         cursor = { sheetIndex: cursor.sheetIndex + 1, batchStart: 0 };
         continue;
       }
-      const result = syncOneSheetBatch_(sheet, cursor.batchStart);
+      cursor.runId = cursor.runId || Utilities.getUuid();
+      const result = syncOneSheetBatch_(sheet, cursor.batchStart, cursor.runId);
       batchesRun++;
       cursor = result.done
-        ? { sheetIndex: cursor.sheetIndex + 1, batchStart: 0 }
-        : { sheetIndex: cursor.sheetIndex, batchStart: result.nextBatch };
+        ? { sheetIndex: cursor.sheetIndex + 1, batchStart: 0, runId: Utilities.getUuid() }
+        : { sheetIndex: cursor.sheetIndex, batchStart: result.nextBatch, runId: cursor.runId };
       properties.setProperty(JUNAI_CURSOR_KEY, JSON.stringify(cursor));
     }
     const done = cursor.sheetIndex >= JUNAI_SHEETS.length;
     if (done) properties.deleteProperty(JUNAI_CURSOR_KEY);
     return { ok: true, done, nextCursor: done ? null : cursor, batchesRun };
+  } catch (error) {
+    PropertiesService.getScriptProperties().deleteProperty(JUNAI_CURSOR_KEY);
+    throw error;
   } finally {
     lock.releaseLock();
   }
 }
 
-function syncOneSheetBatch_(sheet, batchStart) {
+function syncOneSheetBatch_(sheet, batchStart, runId) {
   const firstRow = JUNAI_FIRST_DATA_ROW + batchStart;
   const lastRow = Math.min(sheet.getLastRow(), firstRow + JUNAI_BATCH_SIZE - 1);
-  const imageOverrides = [];
+  const rowSnapshots = [];
   if (lastRow >= firstRow) {
     const lastColumn = Math.max(sheet.getLastColumn(), 1);
     const headers = sheet.getRange(JUNAI_HEADER_ROW, 1, 1, lastColumn).getDisplayValues()[0];
     const imageColumn = findImageColumn_(headers);
-    const recordIdColumn = findRecordIdColumn_(headers);
     if (imageColumn > 0) {
-      const values = sheet.getRange(firstRow, imageColumn, lastRow - firstRow + 1, 1).getValues();
-      const recordIds = recordIdColumn > 0
-        ? sheet.getRange(firstRow, recordIdColumn, lastRow - firstRow + 1, 1).getDisplayValues()
-        : [];
+      const rowRange = sheet.getRange(firstRow, 1, lastRow - firstRow + 1, lastColumn);
+      const values = rowRange.getValues();
+      const formulas = rowRange.getFormulas();
+      const displayValues = rowRange.getDisplayValues();
       for (let index = 0; index < values.length; index++) {
-        const value = values[index][0];
-        if (value && typeof value.getContentUrl === "function") {
-          const freshUrl = value.getContentUrl();
-          const sheetRecordId = String(recordIds[index]?.[0] || "").trim();
-          if (freshUrl) imageOverrides.push({
-            ...(sheetRecordId ? { sheetRecordId } : { sheetRow: firstRow + index }),
-            sourceImageUrl: freshUrl,
-          });
-        }
+        const imageIndex = imageColumn - 1;
+        const cellValue = values[index][imageIndex];
+        const cellFormula = formulas[index][imageIndex];
+        const sourceImageUrl = imageSourceFromCell_(cellValue, cellFormula, displayValues[index][imageIndex]);
+        rowSnapshots.push({
+          sourceRow: firstRow + index,
+          rowFingerprint: buildJunaiRowFingerprint_(headers, displayValues[index], formulas[index]),
+          formulas: formulas[index],
+          imageDetected: Boolean(cellValue || cellFormula || displayValues[index][imageIndex]),
+          sourceImageUrl,
+        });
       }
     }
   }
   return postJunai_("/api/sync-sheet", {
     sheet: sheet.getName(),
     batch: batchStart,
-    imageOverrides,
+    runId,
+    rowSnapshots,
   });
 }
 
@@ -161,10 +165,33 @@ function findImageColumn_(headers) {
   return 0;
 }
 
-function findRecordIdColumn_(headers) {
-  const normalized = headers.map(normalizeJunaiHeader_);
-  const index = normalized.findIndex((value) => value === "record id" || value === "recordid");
-  return index + 1;
+function imageSourceFromCell_(value, formula, displayValue) {
+  if (value && typeof value.getContentUrl === "function") return value.getContentUrl() || "";
+  const formulaUrl = String(formula || "").match(/=IMAGE\(\s*"([^"]+)"/i);
+  if (formulaUrl && formulaUrl[1]) return formulaUrl[1];
+  const hyperlinkUrl = String(formula || "").match(/=HYPERLINK\(\s*"([^"]+)"/i);
+  if (hyperlinkUrl && hyperlinkUrl[1]) return hyperlinkUrl[1];
+  const raw = String(value || displayValue || "").trim();
+  return /^https:\/\/\S+$/i.test(raw) ? raw : "";
+}
+
+function buildJunaiRowFingerprint_(headers, row, formulas) {
+  const normalize = value => String(value == null ? "" : value).normalize("NFC").trim().replace(/\s+/g, " ");
+  const trimEmpty = values => {
+    const result = values.map(normalize);
+    while (result.length && result[result.length - 1] === "") result.pop();
+    return result;
+  };
+  const canonicalRow = row.map((value, index) => {
+    const formula = String(formulas[index] || "");
+    return formula.startsWith("=") ? formula : value;
+  });
+  const bytes = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    JSON.stringify([trimEmpty(headers), trimEmpty(canonicalRow)]),
+    Utilities.Charset.UTF_8,
+  );
+  return bytes.map(byte => (byte & 255).toString(16).padStart(2, "0")).join("");
 }
 
 function normalizeJunaiHeader_(value) {
@@ -191,6 +218,6 @@ function getJunaiConfig_() {
   const properties = PropertiesService.getScriptProperties();
   const origin = properties.getProperty(JUNAI_ORIGIN_KEY);
   const secret = properties.getProperty(JUNAI_SECRET_KEY);
-  if (!origin || !secret) throw new Error("Run configureJunaiSync(origin, CRON_SECRET) first.");
+  if (!origin || !secret) throw new Error("Run configureJunaiSync() in the Apps Script editor and complete both prompts first.");
   return { origin, secret };
 }

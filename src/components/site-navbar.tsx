@@ -6,6 +6,7 @@ import { GlobalSearch } from "@/components/global-search";
 import { NavigationClient } from "@/components/navigation-client";
 import { ensureProfile } from "@/lib/profile";
 import { NotificationMenu } from "@/components/notification-menu";
+import { ThemeToggle } from "@/components/theme-toggle";
 
 const categories = [
   ["Truyện chữ", "/truyen-chu"], ["Manga", "/manga"], ["Manhwa", "/manhwa"], ["Manhua", "/manhua"],
@@ -28,6 +29,7 @@ export default async function SiteNavbar() {
       <NavigationClient categories={categories} isSignedIn={Boolean(user)} username={profile?.username ?? null} />
       <div className="hidden min-w-0 flex-1 justify-end md:flex"><GlobalSearch /></div>
       <div className="hidden shrink-0 items-center gap-2 md:flex">
+        <ThemeToggle />
         {user ? <>
           <NotificationMenu unread={notifications.filter((item) => !item.readAt).length} items={notifications.map((item) => ({ id: item.id, contentId: item.contentId, contentTitle: item.content.title, actorName: actorNames.get(item.actorId) ?? "Bạn đọc", createdAt: item.createdAt.toISOString(), read: Boolean(item.readAt) }))} />
           <Link href="/ke-sach" className="header-link">Kệ sách</Link>
@@ -46,11 +48,14 @@ export default async function SiteNavbar() {
       </div>
     </div>
     <div className="border-t border-line px-4 py-2 md:hidden"><GlobalSearch /></div>
-    {user && <div className="flex items-center justify-end gap-2 border-t border-line px-4 py-1 md:hidden">
-      <NotificationMenu unread={notifications.filter((item) => !item.readAt).length} items={notifications.map((item) => ({ id: item.id, contentId: item.contentId, contentTitle: item.content.title, actorName: actorNames.get(item.actorId) ?? "Bạn đọc", createdAt: item.createdAt.toISOString(), read: Boolean(item.readAt) }))} />
-      <Link href="/ke-sach" className="header-link !min-h-9">Kệ sách</Link>
-      <Link href={profile ? `/u/${profile.username}` : "/tai-khoan"} className="header-link !min-h-9">Hồ sơ</Link>
-      <form action={signOut}><button className="header-link !min-h-9 text-danger">Đăng xuất</button></form>
-    </div>}
+    <div className="flex items-center justify-between border-t border-line px-4 py-1 md:hidden">
+      <ThemeToggle />
+      {user && <div className="flex items-center justify-end gap-2">
+        <NotificationMenu unread={notifications.filter((item) => !item.readAt).length} items={notifications.map((item) => ({ id: item.id, contentId: item.contentId, contentTitle: item.content.title, actorName: actorNames.get(item.actorId) ?? "Bạn đọc", createdAt: item.createdAt.toISOString(), read: Boolean(item.readAt) }))} />
+        <Link href="/ke-sach" className="header-link !min-h-9">Kệ sách</Link>
+        <Link href={profile ? `/u/${profile.username}` : "/tai-khoan"} className="header-link !min-h-9">Hồ sơ</Link>
+        <form action={signOut}><button className="header-link !min-h-9 text-danger">Đăng xuất</button></form>
+      </div>}
+    </div>
   </header>;
 }

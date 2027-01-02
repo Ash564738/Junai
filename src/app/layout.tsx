@@ -1,6 +1,7 @@
 // src/app/layout.tsx
 import type { Metadata } from "next";
 import { Be_Vietnam_Pro } from "next/font/google";
+import Script from "next/script";
 import Link from "next/link";
 import "./globals.css";
 import SiteNavbar from "@/components/site-navbar";
@@ -17,6 +18,8 @@ export const metadata: Metadata = {
   description: "Khám phá truyện, manga, anime và fanfic theo gu đọc của bạn. Lưu kệ sách, đánh giá và trò chuyện cùng cộng đồng Junai.",
 };
 
+const themeBootstrap = `(()=>{try{const saved=localStorage.getItem("junai-theme");const theme=saved==="light"||saved==="dark"||saved==="system"?saved:"system";const dark=theme==="dark"||(theme==="system"&&window.matchMedia("(prefers-color-scheme: dark)").matches);const root=document.documentElement;root.dataset.theme=theme;root.classList.toggle("dark",dark)}catch{}})();`;
+
 export default function RootLayout({
   children,
 }: {
@@ -24,6 +27,9 @@ export default function RootLayout({
 }) {
   return (
     <html lang="vi" className={`${beVietnamPro.variable} h-full`} suppressHydrationWarning>
+      <head>
+        <Script id="junai-theme-bootstrap" strategy="beforeInteractive">{themeBootstrap}</Script>
+      </head>
       <body className="min-h-full [font-family:var(--font-be-vietnam-pro),system-ui,sans-serif]">
         <SiteNavbar />
         <main className="mx-auto min-h-[calc(100vh-4rem)] max-w-7xl px-4 py-8 sm:px-6 lg:px-8">{children}</main>

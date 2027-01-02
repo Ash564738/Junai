@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isIP } from "node:net";
 import { v2 as cloudinary } from "cloudinary";
 
 const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
@@ -62,7 +63,7 @@ function uploadBuffer(buffer: Buffer, publicId: string): Promise<string> {
       {
         resource_type: "image",
         public_id: publicId,
-        overwrite: false,
+        overwrite: true,
         unique_filename: false,
         use_filename: false,
       },
@@ -76,28 +77,76 @@ function uploadBuffer(buffer: Buffer, publicId: string): Promise<string> {
   });
 }
 
-export async function uploadImageFromUrl(
+export type UploadedImage = { url: string; contentHash: string };
+
+export function isSupportedImageBuffer(buffer: Buffer): boolean {
+  if (buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return true;
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return true;
+  if (buffer.length >= 6 && ["GIF87a", "GIF89a"].includes(buffer.toString("ascii", 0, 6))) return true;
+  if (buffer.length >= 12 && buffer.toString("ascii", 0, 4) === "RIFF" && buffer.toString("ascii", 8, 12) === "WEBP") return true;
+  if (buffer.length >= 12 && buffer.toString("ascii", 4, 8) === "ftyp" &&
+      ["avif", "avis"].includes(buffer.toString("ascii", 8, 12))) return true;
+  return false;
+}
+
+function validatePublicHttpsUrl(value: string): URL {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error("Image source URL is invalid.");
+  }
+  const hostname = url.hostname.toLowerCase();
+  if (url.protocol !== "https:" || !hostname || hostname === "localhost" ||
+      hostname.endsWith(".local") || hostname.endsWith(".internal") || isIP(hostname)) {
+    throw new Error("Image source must be a public HTTPS URL.");
+  }
+  return url;
+}
+
+export async function uploadImageFromUrlWithHash(
   sourceUrl: string,
   imageIdentity: string,
   existingImageUrl?: string | null,
-): Promise<string | null> {
+): Promise<UploadedImage | null> {
   if (!configured) {
     console.warn("[cloudinary] Storage is not configured; keeping the source image URL.");
     return null;
   }
 
+  validatePublicHttpsUrl(sourceUrl);
   const response = await fetch(sourceUrl, { redirect: "follow", signal: AbortSignal.timeout(30_000) });
   if (!response.ok) throw new Error(`Image download failed (${response.status})`);
+  validatePublicHttpsUrl(response.url);
   const contentType = response.headers.get("content-type") ?? "application/octet-stream";
-  if (!contentType.toLowerCase().startsWith("image/")) throw new Error(`Source is not an image (${contentType})`);
+  if (!contentType.toLowerCase().startsWith("image/") && contentType !== "application/octet-stream") {
+    throw new Error(`Source is not an image (${contentType})`);
+  }
 
-  const buffer = Buffer.from(await response.arrayBuffer());
   const maxBytes = 20 * 1024 * 1024;
-  if (buffer.byteLength > maxBytes) throw new Error(`Image exceeds ${maxBytes} bytes`);
+  const announcedLength = Number(response.headers.get("content-length") ?? 0);
+  if (announcedLength > maxBytes) throw new Error(`Image exceeds ${maxBytes} bytes`);
+  if (!response.body) throw new Error("Image response has no body.");
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let byteLength = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    byteLength += value.byteLength;
+    if (byteLength > maxBytes) {
+      await reader.cancel();
+      throw new Error(`Image exceeds ${maxBytes} bytes`);
+    }
+    chunks.push(Buffer.from(value));
+  }
+  const buffer = Buffer.concat(chunks, byteLength);
+  if (!isSupportedImageBuffer(buffer)) throw new Error("Downloaded file is not a supported raster image.");
 
-  const identityHash = createHash("sha256").update(imageIdentity).digest("hex").slice(0, 20);
-  const bytesHash = createHash("sha256").update(buffer).digest("hex").slice(0, 20);
-  const publicId = `junai/covers/${identityHash}-${bytesHash}`;
+  const identityHash = createHash("sha256").update(imageIdentity).digest("hex");
+  const contentHash = createHash("sha256").update(buffer).digest("hex");
+  const publicId = `junai/covers/${identityHash}-${contentHash}`;
 
   // Google Sheets CellImage content URLs expire and can change on every read.
   // Hashing the bytes keeps identical covers from being uploaded repeatedly.
@@ -106,9 +155,18 @@ export async function uploadImageFromUrl(
     getPublicId(existingImageUrl!) === publicId &&
     await isCloudinaryImageAvailable(existingImageUrl)
   ) {
-    return existingImageUrl!;
+    return { url: existingImageUrl!, contentHash };
   }
-  return uploadBuffer(buffer, publicId);
+  return { url: await uploadBuffer(buffer, publicId), contentHash };
+}
+
+export async function uploadImageFromUrl(
+  sourceUrl: string,
+  imageIdentity: string,
+  existingImageUrl?: string | null,
+): Promise<string | null> {
+  const result = await uploadImageFromUrlWithHash(sourceUrl, imageIdentity, existingImageUrl);
+  return result?.url ?? null;
 }
 
 export async function uploadUserAvatar(buffer: Buffer, userId: string): Promise<string> {
