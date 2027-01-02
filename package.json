@@ -8,7 +8,9 @@
     "postinstall": "prisma generate",
     "start": "next start",
     "db:migrate:deploy": "prisma migrate deploy",
-    "db:backfill-stable-keys": "tsx scripts/backfill-stable-keys.ts"
+    "db:backfill-stable-keys": "tsx scripts/backfill-stable-keys.ts",
+    "db:clean-genres": "tsx scripts/clean-content-genres.ts",
+    "db:verify-community": "tsx scripts/verify-community-db.ts"
   },
   "dependencies": {
     "@prisma/adapter-pg": "^7.8.0",

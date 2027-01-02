@@ -330,15 +330,15 @@ export function purityTagStyle(tag: string): CSSProperties {
   const t = normalizeTag(tag);
 
   if (hasTag(BLACK, t)) {
-    return style("#000000", "#ffffff", "#000000", 0.92);
+    return style("#30322f", "#ffffff", "#30322f", 0.92);
   }
 
   if (hasTag(BLUE, t)) {
-    return style("#99e1ff", "#0f172a", "#99e1ff", 0.18);
+    return style("#d9e7ec", "#394f5a", "#d9e7ec", 0.8);
   }
 
   if (hasTag(GREEN, t)) {
-    return style("#a5ffa5", "#14532d", "#a5ffa5", 0.18);
+    return style("#dce8dc", "#385342", "#dce8dc", 0.8);
   }
 
   if (hasTag(GRAY, t)) {
@@ -346,15 +346,15 @@ export function purityTagStyle(tag: string): CSSProperties {
   }
 
   if (hasTag(AMBER, t)) {
-    return style("#ffe5a0", "#7c4a03", "#ffe5a0", 0.18);
+    return style("#efe4ce", "#6e5732", "#efe4ce", 0.8);
   }
 
   if (hasTag(RED, t)) {
-    return style("#ff7c7c", "#7f1d1d", "#ff7c7c", 0.18);
+    return style("#efdfdc", "#744944", "#efdfdc", 0.8);
   }
 
   if (hasTag(PURPLE, t)) {
-    return style("#dd9cff", "#5b21b6", "#dd9cff", 0.18);
+    return style("#e5e0ea", "#5c5367", "#e5e0ea", 0.8);
   }
 
   return style("#f4f4f5", "#52525b", "#e4e4e7", 0.8);

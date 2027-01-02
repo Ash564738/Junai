@@ -1,18 +1,20 @@
 // src/app/layout.tsx
 import type { Metadata } from "next";
-import { Noto_Sans } from "next/font/google";
+import { Be_Vietnam_Pro } from "next/font/google";
+import Link from "next/link";
 import "./globals.css";
 import SiteNavbar from "@/components/site-navbar";
 
-const notoSans = Noto_Sans({
+const beVietnamPro = Be_Vietnam_Pro({
+  weight: ["400", "500", "600", "700"],
   subsets: ["latin", "vietnamese"],
-  variable: "--font-noto-sans",
+  variable: "--font-be-vietnam-pro",
+  display: "swap",
 });
 
 export const metadata: Metadata = {
   title: "Junai",
-  description:
-    "Web lọc truyện, anime, phim, doujinshi và fanfic theo độ khiết, thể loại và trạng thái.",
+  description: "Khám phá truyện, manga, anime và fanfic theo gu đọc của bạn. Lưu kệ sách, đánh giá và trò chuyện cùng cộng đồng Junai.",
 };
 
 export default function RootLayout({
@@ -21,10 +23,17 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="vi" className={`${notoSans.variable} h-full`} suppressHydrationWarning>
-      <body className="min-h-full bg-white text-zinc-900 antialiased [font-family:var(--font-noto-sans),system-ui,sans-serif]">
+    <html lang="vi" className={`${beVietnamPro.variable} h-full`} suppressHydrationWarning>
+      <body className="min-h-full [font-family:var(--font-be-vietnam-pro),system-ui,sans-serif]">
         <SiteNavbar />
-        <main className="mx-auto max-w-7xl px-6 py-8">{children}</main>
+        <main className="mx-auto min-h-[calc(100vh-4rem)] max-w-7xl px-4 py-8 sm:px-6 lg:px-8">{children}</main>
+        <footer className="border-t border-line bg-surface">
+          <div className="mx-auto flex max-w-7xl flex-col gap-4 px-4 py-6 text-sm text-ink-muted sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
+            <Link href="/" className="font-semibold tracking-tight text-ink">Junai <span className="font-normal text-ink-muted">· một góc đọc của bạn</span></Link>
+            <nav aria-label="Liên kết cuối trang" className="flex flex-wrap gap-x-5 gap-y-2"><Link href="/tim-kiem?q=" className="hover:text-moss">Khám phá</Link><Link href="/ke-sach" className="hover:text-moss">Kệ sách</Link><Link href="/dang-ky" className="hover:text-moss">Cộng đồng</Link></nav>
+            <span>© {new Date().getFullYear()} Junai</span>
+          </div>
+        </footer>
       </body>
     </html>
   );

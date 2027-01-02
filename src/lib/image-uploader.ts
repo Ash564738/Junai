@@ -20,6 +20,20 @@ export function isCloudinaryImageUrl(url?: string | null): boolean {
   }
 }
 
+export async function isCloudinaryImageAvailable(url?: string | null): Promise<boolean> {
+  if (!configured || !isCloudinaryImageUrl(url) || !url) return false;
+  try {
+    const response = await fetch(url, {
+      method: "HEAD",
+      redirect: "follow",
+      signal: AbortSignal.timeout(10_000),
+    });
+    return response.ok && (response.headers.get("content-type") ?? "").startsWith("image/");
+  } catch {
+    return false;
+  }
+}
+
 function getPublicId(url: string): string | null {
   try {
     const pathname = new URL(url).pathname;
@@ -62,7 +76,11 @@ function uploadBuffer(buffer: Buffer, publicId: string): Promise<string> {
   });
 }
 
-export async function uploadImageFromUrl(sourceUrl: string, imageIdentity: string): Promise<string | null> {
+export async function uploadImageFromUrl(
+  sourceUrl: string,
+  imageIdentity: string,
+  existingImageUrl?: string | null,
+): Promise<string | null> {
   if (!configured) {
     console.warn("[cloudinary] Storage is not configured; keeping the source image URL.");
     return null;
@@ -78,6 +96,37 @@ export async function uploadImageFromUrl(sourceUrl: string, imageIdentity: strin
   if (buffer.byteLength > maxBytes) throw new Error(`Image exceeds ${maxBytes} bytes`);
 
   const identityHash = createHash("sha256").update(imageIdentity).digest("hex").slice(0, 20);
-  const sourceHash = createHash("sha256").update(sourceUrl).digest("hex").slice(0, 20);
-  return uploadBuffer(buffer, `junai/covers/${identityHash}-${sourceHash}`);
+  const bytesHash = createHash("sha256").update(buffer).digest("hex").slice(0, 20);
+  const publicId = `junai/covers/${identityHash}-${bytesHash}`;
+
+  // Google Sheets CellImage content URLs expire and can change on every read.
+  // Hashing the bytes keeps identical covers from being uploaded repeatedly.
+  if (
+    isCloudinaryImageUrl(existingImageUrl) &&
+    getPublicId(existingImageUrl!) === publicId &&
+    await isCloudinaryImageAvailable(existingImageUrl)
+  ) {
+    return existingImageUrl!;
+  }
+  return uploadBuffer(buffer, publicId);
+}
+
+export async function uploadUserAvatar(buffer: Buffer, userId: string): Promise<string> {
+  if (!configured) throw new Error("Avatar storage is not configured.");
+  if (buffer.byteLength > 5 * 1024 * 1024) throw new Error("Ảnh đại diện tối đa 5 MB.");
+  const identityHash = createHash("sha256").update(userId).digest("hex").slice(0, 24);
+  return new Promise((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream({
+      resource_type: "image",
+      public_id: `junai/avatars/${identityHash}`,
+      overwrite: true,
+      unique_filename: false,
+      transformation: [{ width: 512, height: 512, crop: "fill", gravity: "face", quality: "auto", fetch_format: "auto" }],
+    }, (error, result) => {
+      if (error) reject(error);
+      else if (!result?.secure_url) reject(new Error("Cloudinary không trả về URL avatar."));
+      else resolve(result.secure_url);
+    });
+    stream.end(buffer);
+  });
 }

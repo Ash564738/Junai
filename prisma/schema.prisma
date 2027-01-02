@@ -9,18 +9,18 @@ datasource db {
 }
 
 model Content {
-  id             String   @id @default(cuid())
-  stableKey      String
-  contentKey     String
-  sheetRecordId  String?  @unique
+  id            String  @id @default(cuid())
+  stableKey     String
+  contentKey    String
+  sheetRecordId String? @unique
 
-  sheetName      String
-  sheetRow       Int
+  sheetName String
+  sheetRow  Int
 
   type           String
   title          String
-  imageUrl       String?   // Public URL for the stored object
-  sourceImageUrl String?   // Source image URL from the sheet
+  imageUrl       String? // Public URL for the stored object
+  sourceImageUrl String? // Source image URL from the sheet
 
   author         String?
   doujinshiTitle String?
@@ -29,21 +29,23 @@ model Content {
   cp             String?
   originalWork   String?
 
-  purityTags     String[]
-  status         String?
-  noteTags       String[]
-  warningTags    String[]
-  genres         String[]
-  summary        String?  @db.Text
-  xuatBan        String?
-  whereToAccess  String?
+  purityTags    String[]
+  status        String?
+  noteTags      String[]
+  warningTags   String[]
+  genres        String[]
+  summary       String?  @db.Text
+  rawData       Json?
+  xuatBan       String?
+  whereToAccess String?
 
-  reviews        Review[]
-  messages       Message[]
+  reviews         Review[]
+  messages        Message[]
   readingStatuses ReadingStatus[]
+  notifications   Notification[]
 
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@index([type])
   @@index([title])
@@ -60,8 +62,23 @@ model Review {
   contentId String
   content   Content  @relation(fields: [contentId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  isHidden  Boolean  @default(false)
 
+  @@unique([contentId, userId])
   @@index([contentId])
+}
+
+model ReviewArchive {
+  id         String   @id
+  rating     Int
+  comment    String?  @db.Text
+  userId     String
+  contentId  String
+  createdAt  DateTime
+  archivedAt DateTime @default(now())
+
+  @@index([contentId, userId])
 }
 
 model ReadingStatus {
@@ -69,6 +86,8 @@ model ReadingStatus {
   status    String
   userId    String
   contentId String
+  note      String?  @db.Text
+  progress  Int?
   content   Content  @relation(fields: [contentId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -78,12 +97,72 @@ model ReadingStatus {
 }
 
 model Message {
-  id        String   @id @default(cuid())
-  text      String   @db.Text
-  userId    String
-  contentId String
-  content   Content  @relation(fields: [contentId], references: [id], onDelete: Cascade)
-  createdAt DateTime @default(now())
+  id            String         @id @default(cuid())
+  text          String         @db.Text
+  userId        String
+  contentId     String
+  parentId      String?
+  content       Content        @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  parent        Message?       @relation("MessageReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies       Message[]      @relation("MessageReplies")
+  likes         MessageLike[]
+  notifications Notification[]
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  edited        Boolean        @default(false)
+  isHidden      Boolean        @default(false)
 
   @@index([contentId])
+  @@index([parentId])
+}
+
+model Profile {
+  userId      String   @id
+  username    String   @unique
+  displayName String
+  bio         String?  @db.VarChar(500)
+  avatarUrl   String?
+  coverUrl    String?
+  isPublic    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model MessageLike {
+  id        String   @id @default(cuid())
+  userId    String
+  messageId String
+  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([messageId, userId])
+  @@index([userId])
+}
+
+model CommunityReport {
+  id         String   @id @default(cuid())
+  userId     String
+  targetType String
+  targetId   String
+  reason     String   @db.VarChar(1000)
+  status     String   @default("open")
+  createdAt  DateTime @default(now())
+
+  @@index([targetType, targetId])
+  @@index([userId, createdAt])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  actorId   String
+  contentId String
+  messageId String
+  kind      String    @default("reply")
+  readAt    DateTime?
+  content   Content   @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  message   Message   @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  createdAt DateTime  @default(now())
+
+  @@index([userId, readAt, createdAt])
 }

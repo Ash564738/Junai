@@ -9,7 +9,8 @@ import {
   type ContentType,
 } from "./sheet-mapping";
 import { buildContentKey, buildStableKey, normalizeKey } from "./content-key";
-import { deleteCloudinaryImage, isCloudinaryImageUrl, uploadImageFromUrl } from "./image-uploader";
+import { deleteCloudinaryImage, isCloudinaryImageAvailable, uploadImageFromUrl } from "./image-uploader";
+import { cleanGenreTags, normalizeGenreKey } from "./genre-cleaner";
 
 const SPREADSHEET_ID =
   process.env.GOOGLE_SPREADSHEET_ID ??
@@ -173,13 +174,40 @@ function getCell(
   if (idx < 0) return null;
 
   const value = row[idx];
-  return value == null ? null : String(value).trim();
+  return value == null ? null : cleanText(String(value));
+}
+
+function cleanText(value: string): string {
+  return value.normalize("NFC").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+    .replace(/<\/?[a-z][^>]*>/gi, "").replace(/&nbsp;/gi, " ").replace(/[ \t]+/g, " ").trim();
+}
+
+function normalizeStatus(value: string | null): string | null {
+  if (!value) return null;
+  const label = cleanText(value);
+  const key = normalizeGenreKey(label);
+  if (["hoan", "end", "completed", "complete"].includes(key)) return "Hoàn";
+  if (key.includes("chua co ban dich")) return "Chưa có bản dịch";
+  if (key.includes("on going")) return key.includes("dich") ? "On-going dịch" : "On-going";
+  if (key.includes("drop") && key.includes("nha dich")) return "Nhà dịch drop";
+  if (key.includes("bay mau")) return "Nhà dịch bay màu";
+  if (key === "drop") return "Drop";
+  return label;
+}
+
+function normalizeAccessUrl(value: string | null): string | null {
+  const candidate = extractFirstUrl(value);
+  if (!candidate) return null;
+  try {
+    const url = new URL(candidate);
+    return ["https:", "http:"].includes(url.protocol) ? url.toString() : null;
+  } catch { return null; }
 }
 
 function parseMultiValue(value: string | null): string[] {
   if (!value) return [];
   return value
-    .split(/[\n,;|ã€]+/g)
+    .split(/[\r\n,;|，、；]+/u)
     .map((s) => s.trim())
     .filter(Boolean);
 }
@@ -225,6 +253,15 @@ function normalizeImageSource(raw: string | null): string | null {
   return url;
 }
 
+function isExpiringGoogleImageUrl(value: string | null): boolean {
+  if (!value) return false;
+  try {
+    return new URL(value).hostname.endsWith("googleusercontent.com");
+  } catch {
+    return false;
+  }
+}
+
 function resolveFinalImageUrl(params: {
   existingImageUrl?: string | null;
   existingSourceImageUrl?: string | null;
@@ -241,7 +278,7 @@ function resolveFinalImageUrl(params: {
     return uploadedImageUrl ?? existingImageUrl ?? sourceImageUrl;
   }
 
-  return uploadedImageUrl ?? sourceImageUrl;
+  return uploadedImageUrl ?? existingImageUrl ?? sourceImageUrl;
 }
 
 async function syncContentRow(params: {
@@ -250,8 +287,9 @@ async function syncContentRow(params: {
   headers: string[];
   row: string[];
   sheetRow: number;
+  sourceImageUrlOverride?: string;
 }): Promise<boolean> {
-  const { sheetName, mapping, headers, row, sheetRow } = params;
+  const { sheetName, mapping, headers, row, sheetRow, sourceImageUrlOverride } = params;
   const title = getCell(headers, row, mapping.titleCols);
   const sheetRecordId = getCell(headers, row, ["record_id", "Record ID", "record id"]);
   if (!title) return false;
@@ -263,7 +301,8 @@ async function syncContentRow(params: {
   }
   const author = specialData.author || null;
   const stableKey = buildStableKey(sheetName, title, author);
-  const sourceImageUrl = normalizeImageSource(getCell(headers, row, mapping.imageCols));
+  const sourceImageUrl = normalizeImageSource(sourceImageUrlOverride ?? getCell(headers, row, mapping.imageCols));
+  const rawData = Object.fromEntries(headers.map((header, index) => [cleanText(header) || `column_${index + 1}`, row[index] ?? null]));
 
   const select = { id: true, sheetRecordId: true, stableKey: true, title: true, author: true, imageUrl: true, sourceImageUrl: true } as const;
   let existing = sheetRecordId
@@ -286,12 +325,16 @@ async function syncContentRow(params: {
 
   let uploadedImageUrl: string | null = null;
   const imageIdentity = sheetRecordId ?? existing?.id ?? stableKey;
+  const sourceIsExpiring = isExpiringGoogleImageUrl(sourceImageUrl);
+  const currentImageIsAvailable = sourceImageUrl && existing?.imageUrl && !sourceIsExpiring
+    ? await isCloudinaryImageAvailable(existing.imageUrl)
+    : true;
   const shouldUpload = Boolean(sourceImageUrl && (
-    sourceImageUrl !== existing?.sourceImageUrl || (existing?.imageUrl && !isCloudinaryImageUrl(existing.imageUrl))
+    sourceImageUrl !== existing?.sourceImageUrl || !currentImageIsAvailable || sourceIsExpiring
   ));
   if (sourceImageUrl && shouldUpload) {
     try {
-      uploadedImageUrl = await uploadImageFromUrl(sourceImageUrl, imageIdentity);
+      uploadedImageUrl = await uploadImageFromUrl(sourceImageUrl, imageIdentity, existing?.imageUrl);
     } catch (error) {
       console.error(`[junai-sync][${sheetName}#${sheetRow}] cover upload failed`, error);
     }
@@ -314,12 +357,13 @@ async function syncContentRow(params: {
     imageUrl,
     sourceImageUrl: sourceImageUrl ?? existing?.sourceImageUrl ?? null,
     purityTags: parseMultiValue(getCell(headers, row, COMMON_COLS.purityTags)),
-    status: getCell(headers, row, COMMON_COLS.status),
+    status: normalizeStatus(getCell(headers, row, COMMON_COLS.status)),
     noteTags: parseMultiValue(getCell(headers, row, COMMON_COLS.noteTags)),
     warningTags: parseMultiValue(getCell(headers, row, COMMON_COLS.warningTags)),
-    genres: parseMultiValue(getCell(headers, row, mapping.genreCols)),
+    genres: cleanGenreTags([getCell(headers, row, mapping.genreCols)]),
     summary: getCell(headers, row, COMMON_COLS.summary),
-    whereToAccess: getCell(headers, row, mapping.accessCols),
+    rawData,
+    whereToAccess: normalizeAccessUrl(getCell(headers, row, mapping.accessCols)),
     ...specialData,
   };
 
@@ -353,7 +397,8 @@ async function getSheetsClient() {
 export async function syncSheetBatch(
   sheetName: SheetName,
   batchStart: number,
-  batchSize: number = DEFAULT_BATCH_SIZE
+  batchSize: number = DEFAULT_BATCH_SIZE,
+  imageSourceOverrides: ReadonlyMap<string, string> = new Map(),
 ): Promise<SyncBatchResult> {
   const scope = `${sheetName}#${batchStart}`;
   const mapping = SHEET_MAPPING[sheetName];
@@ -428,7 +473,10 @@ export async function syncSheetBatch(
     const row = batchRows[i];
     const sheetRow = dataStartRowIndex + batchStart + i + 1;
     processedRows += 1;
-    const saved = await syncContentRow({ sheetName, mapping, headers, row, sheetRow });
+    const rowRecordId = getCell(headers, row, ["record_id", "Record ID", "record id"]);
+    const sourceImageUrlOverride = (rowRecordId ? imageSourceOverrides.get(`id:${rowRecordId}`) : undefined)
+      ?? imageSourceOverrides.get(`row:${sheetRow}`);
+    const saved = await syncContentRow({ sheetName, mapping, headers, row, sheetRow, sourceImageUrlOverride });
     if (saved) savedRows += 1;
     else skippedRows += 1;
   }
