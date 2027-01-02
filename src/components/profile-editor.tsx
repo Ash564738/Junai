@@ -4,6 +4,7 @@ import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { deleteAccount, saveProfile } from "@/app/actions/profile";
 import { createClient } from "@/lib/supabase/client";
+import { ConfirmButton } from "@/components/confirmation-dialog";
 
 type ProfileData = { username: string; displayName: string; bio: string | null; avatarUrl: string | null; isPublic: boolean };
 
@@ -62,12 +63,10 @@ export function ProfileEditor({ profile }: { profile: ProfileData }) {
     });
   }
 
-  function handleDelete() {
-    if (!window.confirm("Xóa tài khoản sẽ xóa kệ sách, review và bình luận của bạn. Bạn muốn tiếp tục?")) return;
-    startTransition(async () => {
-      try { await deleteAccount(); }
-      catch (error) { setMessage(error instanceof Error ? error.message : "Không xóa được tài khoản."); }
-    });
+  async function handleDelete() {
+    await deleteAccount();
+    router.replace("/");
+    router.refresh();
   }
 
   return <div className="space-y-8">
@@ -85,7 +84,7 @@ export function ProfileEditor({ profile }: { profile: ProfileData }) {
       {message && <p role="status" className="rounded-xl bg-paper px-4 py-3 text-sm">{message}</p>}
       <button className="button-primary" disabled={pending}>{pending ? "Đang lưu…" : "Lưu thay đổi"}</button>
     </form>
-    <section className="border-t border-line pt-6"><p className="mb-3 text-sm font-semibold text-danger">Vùng nguy hiểm</p><p className="mb-4 max-w-xl text-sm text-ink-muted">Xóa tài khoản sẽ xóa dữ liệu cộng đồng thuộc về bạn. Nội dung thư viện không bị ảnh hưởng.</p><button type="button" onClick={handleDelete} disabled={pending} className="button-secondary border-danger/40 text-danger hover:bg-danger/5">Xóa tài khoản</button></section>
+    <section className="border-t border-line pt-6"><p className="mb-3 text-sm font-semibold text-danger">Vùng nguy hiểm</p><p className="mb-4 max-w-xl text-sm text-ink-muted">Xóa tài khoản sẽ xóa dữ liệu cộng đồng thuộc về bạn. Nội dung thư viện không bị ảnh hưởng.</p><ConfirmButton title="Xóa tài khoản Junai?" description="Tài khoản, hồ sơ, kệ sách, đánh giá, bình luận và tin nhắn riêng của bạn sẽ bị xóa. Thao tác này không thể hoàn tác." confirmLabel="Xóa tài khoản" onConfirm={handleDelete} className="button-secondary border-danger/40 text-danger hover:bg-danger/5">Xóa tài khoản</ConfirmButton></section>
     <AccountSecurity />
   </div>;
 }

@@ -12,8 +12,17 @@ const JUNAI_ORIGIN_KEY = "JUNAI_VERCEL_ORIGIN";
 const JUNAI_SECRET_KEY = "JUNAI_CRON_SECRET";
 const JUNAI_SPREADSHEET_ID_KEY = "JUNAI_SPREADSHEET_ID";
 const JUNAI_BATCH_SIZE = 100;
+const JUNAI_MAX_BATCHES_PER_EXECUTION = 3;
 const JUNAI_FIRST_DATA_ROW = 4;
 const JUNAI_HEADER_ROW = 3;
+
+function logJunai_(event, details) {
+  console.log("[JunaiSync] " + JSON.stringify({
+    event,
+    timestamp: new Date().toISOString(),
+    ...(details || {}),
+  }));
+}
 
 function configureJunaiSync(productionOrigin, cronSecret) {
   if (arguments.length === 0) {
@@ -35,6 +44,7 @@ function configureJunaiSync(productionOrigin, cronSecret) {
 function setupJunaiSync() {
   getJunaiConfig_();
   const spreadsheet = getJunaiSpreadsheet_();
+  logJunai_("setup.start", { spreadsheetId: spreadsheet.getId() });
   for (const trigger of ScriptApp.getProjectTriggers()) {
     if (["handleJunaiEdit", "handleJunaiChange", "continueJunaiSync", "hourlyJunaiSync"].includes(trigger.getHandlerFunction())) {
       ScriptApp.deleteTrigger(trigger);
@@ -45,6 +55,7 @@ function setupJunaiSync() {
   ScriptApp.newTrigger("continueJunaiSync").timeBased().everyMinutes(5).create();
   ScriptApp.newTrigger("hourlyJunaiSync").timeBased().everyHours(1).create();
   PropertiesService.getScriptProperties().deleteProperty(JUNAI_CURSOR_KEY);
+  logJunai_("setup.triggers-created", { triggerCount: 4 });
   return continueJunaiSync();
 }
 
@@ -58,6 +69,7 @@ function pauseJunaiSync() {
     }
   }
   PropertiesService.getScriptProperties().deleteProperty(JUNAI_CURSOR_KEY);
+  logJunai_("sync.paused", { removedTriggers: removed });
   return { paused: true, removedTriggers: removed };
 }
 
@@ -66,38 +78,73 @@ function handleJunaiEdit(event) {
   const sheet = event.range.getSheet();
   const sheetName = sheet.getName();
   if (!JUNAI_SHEETS.includes(sheetName)) return;
+  logJunai_("sheet.edit-detected", { sheetName, firstRow: event.range.getRow(), lastRow: event.range.getLastRow() });
   PropertiesService.getScriptProperties().deleteProperty(JUNAI_CURSOR_KEY);
   return continueJunaiSync();
 }
 
 function handleJunaiChange(event) {
   if (event && event.changeType === "EDIT") return;
+  logJunai_("sheet.change-detected", { changeType: event ? event.changeType : "unknown" });
   PropertiesService.getScriptProperties().deleteProperty(JUNAI_CURSOR_KEY);
-  continueJunaiSync();
+  return continueJunaiSync();
 }
 
 function hourlyJunaiSync() {
-  PropertiesService.getScriptProperties().deleteProperty(JUNAI_CURSOR_KEY);
-  continueJunaiSync();
+  logJunai_("hourly.continuation-start");
+  return continueJunaiSync();
 }
 
 function continueJunaiSync() {
+  const executionStartedAt = Date.now();
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(1000)) return { ok: true, skipped: "another sync is running" };
+  if (!lock.tryLock(1000)) {
+    logJunai_("execution.skipped", { reason: "another sync is running" });
+    return { ok: true, skipped: "another sync is running" };
+  }
   try {
     const properties = PropertiesService.getScriptProperties();
     let cursor = JSON.parse(properties.getProperty(JUNAI_CURSOR_KEY) || "null")
       || { sheetIndex: 0, batchStart: 0, runId: Utilities.getUuid() };
     let batchesRun = 0;
-    while (cursor.sheetIndex < JUNAI_SHEETS.length && batchesRun < 8) {
+    logJunai_("execution.start", {
+      sheetName: JUNAI_SHEETS[cursor.sheetIndex] || null,
+      sheetIndex: cursor.sheetIndex,
+      batchStart: cursor.batchStart,
+      maxBatches: JUNAI_MAX_BATCHES_PER_EXECUTION,
+      syncRunId: cursor.runId || null,
+    });
+    while (cursor.sheetIndex < JUNAI_SHEETS.length && batchesRun < JUNAI_MAX_BATCHES_PER_EXECUTION) {
       const sheet = getJunaiSpreadsheet_().getSheetByName(JUNAI_SHEETS[cursor.sheetIndex]);
       if (!sheet) {
+        logJunai_("sheet.missing", { sheetName: JUNAI_SHEETS[cursor.sheetIndex] });
         cursor = { sheetIndex: cursor.sheetIndex + 1, batchStart: 0 };
         continue;
       }
       cursor.runId = cursor.runId || Utilities.getUuid();
+      const batchStartedAt = Date.now();
+      const currentBatchStart = cursor.batchStart;
+      logJunai_("batch.start", {
+        sheetName: sheet.getName(),
+        batchStart: currentBatchStart,
+        firstSourceRow: JUNAI_FIRST_DATA_ROW + currentBatchStart,
+        lastSourceRow: Math.min(sheet.getLastRow(), JUNAI_FIRST_DATA_ROW + currentBatchStart + JUNAI_BATCH_SIZE - 1),
+        batchNumber: batchesRun + 1,
+        syncRunId: cursor.runId,
+      });
       const result = syncOneSheetBatch_(sheet, cursor.batchStart, cursor.runId);
       batchesRun++;
+      logJunai_("batch.complete", {
+        sheetName: result.sheetName,
+        batchStart: result.batchStart,
+        totalRows: result.totalRows,
+        processedRows: result.processedRows,
+        savedRows: result.savedRows,
+        skippedRows: result.skippedRows,
+        done: result.done,
+        nextBatch: result.nextBatch,
+        durationMs: Date.now() - batchStartedAt,
+      });
       cursor = result.done
         ? { sheetIndex: cursor.sheetIndex + 1, batchStart: 0, runId: Utilities.getUuid() }
         : { sheetIndex: cursor.sheetIndex, batchStart: result.nextBatch, runId: cursor.runId };
@@ -105,9 +152,21 @@ function continueJunaiSync() {
     }
     const done = cursor.sheetIndex >= JUNAI_SHEETS.length;
     if (done) properties.deleteProperty(JUNAI_CURSOR_KEY);
+    logJunai_("execution.complete", {
+      done,
+      batchesRun,
+      nextSheet: done ? null : JUNAI_SHEETS[cursor.sheetIndex],
+      nextBatch: done ? null : cursor.batchStart,
+      durationMs: Date.now() - executionStartedAt,
+    });
     return { ok: true, done, nextCursor: done ? null : cursor, batchesRun };
   } catch (error) {
     PropertiesService.getScriptProperties().deleteProperty(JUNAI_CURSOR_KEY);
+    logJunai_("execution.failed", {
+      message: error instanceof Error ? error.message : String(error),
+      durationMs: Date.now() - executionStartedAt,
+      cursorReset: true,
+    });
     throw error;
   } finally {
     lock.releaseLock();
@@ -196,20 +255,37 @@ function normalizeJunaiHeader_(value) {
 
 function postJunai_(path, payload) {
   const config = getJunaiConfig_();
-  const response = UrlFetchApp.fetch(`${config.origin}${path}`, {
-    method: "post",
-    contentType: "application/json",
-    headers: { Authorization: `Bearer ${config.secret}` },
-    payload: JSON.stringify(payload),
-    muteHttpExceptions: true,
+  const requestStartedAt = Date.now();
+  logJunai_("request.start", {
+    path,
+    sheetName: payload.sheet || null,
+    batchStart: payload.batch ?? null,
+    rowSnapshotCount: Array.isArray(payload.rowSnapshots) ? payload.rowSnapshots.length : 0,
   });
-  const status = response.getResponseCode();
-  const text = response.getContentText();
-  if (status < 200 || status >= 300) {
-    const responseDetails = text || "The server returned an empty body. Check Vercel Runtime Logs for /api/sync-sheet.";
-    throw new Error(`Junai sync failed (${status}): ${responseDetails}`);
+  try {
+    const response = UrlFetchApp.fetch(`${config.origin}${path}`, {
+      method: "post",
+      contentType: "application/json",
+      headers: { Authorization: `Bearer ${config.secret}` },
+      payload: JSON.stringify(payload),
+      muteHttpExceptions: true,
+    });
+    const status = response.getResponseCode();
+    const text = response.getContentText();
+    logJunai_("request.complete", { path, status, durationMs: Date.now() - requestStartedAt });
+    if (status < 200 || status >= 300) {
+      const responseDetails = text || "The server returned an empty body. Check Vercel Runtime Logs for /api/sync-sheet.";
+      throw new Error(`Junai sync failed (${status}): ${responseDetails}`);
+    }
+    return JSON.parse(text);
+  } catch (error) {
+    logJunai_("request.failed", {
+      path,
+      durationMs: Date.now() - requestStartedAt,
+      message: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
   }
-  return JSON.parse(text);
 }
 
 function getJunaiConfig_() {

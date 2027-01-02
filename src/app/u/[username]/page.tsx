@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { MessageCircle } from "lucide-react";
 import prisma from "@/lib/prisma";
+import { createClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
 
@@ -8,6 +10,8 @@ export default async function PublicProfilePage({ params }: { params: Promise<{ 
   const { username } = await params;
   const profile = await prisma.profile.findUnique({ where: { username: username.toLowerCase() } });
   if (!profile || !profile.isPublic) notFound();
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
   const [savedCount, reviewCount, commentCount, recentReviews, recentComments, saved] = await Promise.all([
     prisma.readingStatus.count({ where: { userId: profile.userId } }),
     prisma.review.count({ where: { userId: profile.userId } }),
@@ -23,7 +27,7 @@ export default async function PublicProfilePage({ params }: { params: Promise<{ 
 
   return <div className="mx-auto max-w-5xl">
     <header className="relative mb-8 overflow-hidden rounded-3xl border border-line bg-surface p-6 sm:p-9">
-      <div className="flex flex-col gap-5 sm:flex-row sm:items-end"><div className="grid size-24 shrink-0 place-items-center overflow-hidden rounded-full border-4 border-surface bg-paper text-3xl font-semibold text-moss shadow-sm">{profile.avatarUrl ? <img src={profile.avatarUrl} alt={profile.displayName} className="h-full w-full object-cover" /> : profile.displayName.slice(0, 1).toUpperCase()}</div><div className="min-w-0 flex-1"><p className="eyebrow">HỒ SƠ BẠN ĐỌC</p><h1 className="mt-1 text-3xl font-semibold tracking-tight">{profile.displayName}</h1><p className="mt-1 text-sm text-ink-muted">@{profile.username} · Tham gia {new Intl.DateTimeFormat("vi-VN", { month: "long", year: "numeric" }).format(profile.createdAt)}</p>{profile.bio && <p className="mt-3 max-w-2xl whitespace-pre-wrap text-sm leading-6 text-ink-muted">{profile.bio}</p>}</div></div>
+      <div className="flex flex-col gap-5 sm:flex-row sm:items-end"><div className="grid size-24 shrink-0 place-items-center overflow-hidden rounded-full border-4 border-surface bg-paper text-3xl font-semibold text-moss shadow-sm">{profile.avatarUrl ? <img src={profile.avatarUrl} alt={profile.displayName} className="h-full w-full object-cover" /> : profile.displayName.slice(0, 1).toUpperCase()}</div><div className="min-w-0 flex-1"><p className="eyebrow">HỒ SƠ BẠN ĐỌC</p><h1 className="mt-1 text-3xl font-semibold tracking-tight">{profile.displayName}</h1><p className="mt-1 text-sm text-ink-muted">@{profile.username} · Tham gia {new Intl.DateTimeFormat("vi-VN", { month: "long", year: "numeric" }).format(profile.createdAt)}</p>{profile.bio && <p className="mt-3 max-w-2xl whitespace-pre-wrap text-sm leading-6 text-ink-muted">{profile.bio}</p>}</div>{user && user.id !== profile.userId && <Link href={`/tin-nhan?voi=${encodeURIComponent(profile.username)}`} className="button-primary"><MessageCircle aria-hidden="true" className="mr-2 size-4" />Nhắn tin</Link>}</div>
       <div className="mt-6 flex flex-wrap gap-x-6 gap-y-2 border-t border-line pt-4 text-sm"><span><strong>{savedCount}</strong> truyện lưu</span><span><strong>{reviewCount}</strong> đánh giá</span><span><strong>{commentCount}</strong> bình luận</span></div>
     </header>
     <section className="editorial-section !pt-0"><div className="mb-5 flex items-end justify-between"><div><p className="eyebrow mb-1">KỆ SÁCH</p><h2 className="text-xl font-semibold">Đang theo dõi</h2></div><span className="text-sm text-ink-muted">{savedCount} mục</span></div>

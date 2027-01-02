@@ -11,14 +11,19 @@ const HISTORY_KEY = "junai-search-history-v1";
 export function GlobalSearch() {
   const [query, setQuery] = useState("");
   const [items, setItems] = useState<Result[]>([]);
-  const [history, setHistory] = useState<string[]>([]);
+  const [history, setHistory] = useState<string[]>(() => {
+    if (typeof window === "undefined") return [];
+    try {
+      const saved = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+      return Array.isArray(saved) ? saved.filter((entry): entry is string => typeof entry === "string").slice(0, 6) : [];
+    } catch { return []; }
+  });
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    try { setHistory(JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]").slice(0, 6)); } catch { setHistory([]); }
-  }, []);
   useEffect(() => {
     const timer = setTimeout(async () => {
       if (query.trim().length < 2) { setItems([]); return; }
@@ -37,6 +42,20 @@ export function GlobalSearch() {
     document.addEventListener("pointerdown", onPointer);
     return () => document.removeEventListener("pointerdown", onPointer);
   }, []);
+  useEffect(() => {
+    if (!expanded) return;
+    input.current?.focus();
+  }, [expanded]);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && expanded) {
+        setExpanded(false);
+        setOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [expanded]);
 
   function remember(value: string) {
     const next = [value.trim(), ...history.filter((entry) => entry.toLocaleLowerCase() !== value.trim().toLocaleLowerCase())].slice(0, 6);
@@ -45,11 +64,12 @@ export function GlobalSearch() {
   }
   const showSuggestions = open && (query.trim().length >= 2 || history.length > 0);
 
-  return <div ref={root} className="relative w-full max-w-md">
+  return <div ref={root} className={`relative ${expanded ? "w-full max-w-md" : "flex w-full justify-end md:w-auto"}`}>
+    {!expanded ? <button type="button" aria-label="Mở tìm kiếm" onClick={() => setExpanded(true)} className="grid size-10 place-items-center rounded-xl border border-line bg-surface text-ink-muted transition-colors hover:bg-paper hover:text-ink"><Search aria-hidden="true" className="size-4" /></button> : <>
     <form action="/tim-kiem" className="relative" onSubmit={() => query.trim() && remember(query)}>
       <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-muted" />
-      <input name="q" value={query} onFocus={() => setOpen(true)} onChange={(event) => setQuery(event.target.value)} placeholder="Tìm truyện, tác giả, thể loại…" aria-label="Tìm kiếm toàn bộ Junai" autoComplete="off" className="h-10 w-full rounded-xl border border-line bg-canvas pl-9 pr-9 text-sm outline-none transition-colors focus:border-moss focus:ring-2 focus:ring-moss/15" />
-      {query && <button type="button" onClick={() => { setQuery(""); setItems([]); }} aria-label="Xóa tìm kiếm" className="absolute right-2 top-1/2 grid size-7 -translate-y-1/2 place-items-center rounded-lg text-ink-muted hover:bg-paper"><X className="size-4" /></button>}
+      <input ref={input} name="q" value={query} onFocus={() => setOpen(true)} onChange={(event) => setQuery(event.target.value)} placeholder="Tìm truyện, tác giả, thể loại…" aria-label="Tìm kiếm toàn bộ Junai" autoComplete="off" className="h-10 w-full rounded-xl border border-line bg-canvas pl-9 pr-10 text-sm outline-none transition-colors focus:border-moss focus:ring-2 focus:ring-moss/15" />
+      <button type="button" onClick={() => { setExpanded(false); setOpen(false); }} aria-label="Đóng tìm kiếm" className="absolute right-1 top-1/2 grid size-8 -translate-y-1/2 place-items-center rounded-lg text-ink-muted hover:bg-paper"><X className="size-4" /></button>
     </form>
     {showSuggestions && <div className="absolute left-0 right-0 top-full z-50 mt-2 overflow-hidden rounded-2xl border border-line bg-surface p-2 shadow-lg">
       {query.trim().length >= 2 ? <>
@@ -65,5 +85,6 @@ export function GlobalSearch() {
         {history.map((entry) => <button type="button" key={entry} onClick={() => setQuery(entry)} className="block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-paper">{entry}</button>)}
       </>}
     </div>}
+    </>}
   </div>;
 }

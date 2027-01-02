@@ -110,5 +110,13 @@ test("Apps Script contains no spreadsheet write operations and row images are sc
   assert.match(script, /function configureJunaiSync\(productionOrigin, cronSecret\)/);
   assert.match(script, /sourceRow:\s*firstRow\s*\+\s*index/);
   assert.match(script, /rowFingerprint:\s*buildJunaiRowFingerprint_/);
+  assert.match(script, /JUNAI_MAX_BATCHES_PER_EXECUTION\s*=\s*3/);
+  assert.match(script, /batchesRun\s*<\s*JUNAI_MAX_BATCHES_PER_EXECUTION/);
+  assert.match(script, /function logJunai_/);
+  assert.match(script, /logJunai_\("batch\.start"/);
+  assert.match(script, /logJunai_\("batch\.complete"/);
+  const hourlyHandler = script.match(/function hourlyJunaiSync\(\)\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(hourlyHandler, /continueJunaiSync\(\)/);
+  assert.doesNotMatch(hourlyHandler, /deleteProperty/);
   assert.match(readFileSync(new URL("../src/lib/sync-sheets.ts", import.meta.url), "utf8"), /spreadsheets\.readonly/);
 });

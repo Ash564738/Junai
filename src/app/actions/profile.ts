@@ -1,7 +1,6 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import prisma from "@/lib/prisma";
 import { ensureProfile } from "@/lib/profile";
@@ -46,7 +45,8 @@ export async function deleteAccount() {
   await prisma.readingStatus.deleteMany({ where: { userId: user.id } });
   await prisma.communityReport.deleteMany({ where: { userId: user.id } });
   await prisma.notification.deleteMany({ where: { OR: [{ userId: user.id }, { actorId: user.id }] } });
+  await prisma.directConversation.deleteMany({ where: { OR: [{ userAId: user.id }, { userBId: user.id }] } });
+  await prisma.directMessageBlock.deleteMany({ where: { OR: [{ blockerId: user.id }, { blockedId: user.id }] } });
   const supabase = await createClient();
   await supabase.auth.signOut();
-  redirect("/");
 }

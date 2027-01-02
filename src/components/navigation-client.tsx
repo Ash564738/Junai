@@ -14,7 +14,6 @@ export function NavigationClient({ categories, isSignedIn, username }: {
   const [mobileOpen, setMobileOpen] = useState(false);
   return <>
     <nav className="hidden items-center gap-1 lg:flex" aria-label="Điều hướng chính">
-      <Link className={`header-link ${pathname === "/" ? "header-link-active" : ""}`} href="/">Trang chủ</Link>
       <details className="relative">
         <summary className="header-link flex cursor-pointer list-none items-center gap-1">Khám phá <ChevronDown className="size-3.5" /></summary>
         <div className="absolute left-0 top-full mt-2 grid w-64 grid-cols-2 gap-1 rounded-2xl border border-line bg-surface p-2 shadow-lg">

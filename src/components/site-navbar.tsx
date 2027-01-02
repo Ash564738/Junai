@@ -7,6 +7,7 @@ import { NavigationClient } from "@/components/navigation-client";
 import { ensureProfile } from "@/lib/profile";
 import { NotificationMenu } from "@/components/notification-menu";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { BookHeart, MessageCircle } from "lucide-react";
 
 const categories = [
   ["Truyện chữ", "/truyen-chu"], ["Manga", "/manga"], ["Manhwa", "/manhwa"], ["Manhua", "/manhua"],
@@ -23,7 +24,7 @@ export default async function SiteNavbar() {
   return <header className="site-header sticky top-0 z-50 border-b border-line bg-surface/95 backdrop-blur">
     <div className="mx-auto flex h-16 max-w-7xl items-center gap-4 px-4 sm:px-6 lg:px-8">
       <Link href="/" className="flex shrink-0 items-center gap-2" aria-label="Junai, về trang chủ">
-        <span className="grid size-9 place-items-center rounded-xl bg-moss text-sm font-bold text-white">J</span>
+        <BookHeart aria-hidden="true" className="size-7 text-moss" />
         <span className="text-lg font-semibold tracking-tight text-ink">Junai</span>
       </Link>
       <NavigationClient categories={categories} isSignedIn={Boolean(user)} username={profile?.username ?? null} />
@@ -31,6 +32,7 @@ export default async function SiteNavbar() {
       <div className="hidden shrink-0 items-center gap-2 md:flex">
         <ThemeToggle />
         {user ? <>
+          <Link href="/tin-nhan" aria-label="Tin nhắn riêng" title="Tin nhắn riêng" className="header-link !px-3"><MessageCircle aria-hidden="true" className="size-4" /></Link>
           <NotificationMenu unread={notifications.filter((item) => !item.readAt).length} items={notifications.map((item) => ({ id: item.id, contentId: item.contentId, contentTitle: item.content.title, actorName: actorNames.get(item.actorId) ?? "Bạn đọc", createdAt: item.createdAt.toISOString(), read: Boolean(item.readAt) }))} />
           <Link href="/ke-sach" className="header-link">Kệ sách</Link>
           <details className="relative">
@@ -51,6 +53,7 @@ export default async function SiteNavbar() {
     <div className="flex items-center justify-between border-t border-line px-4 py-1 md:hidden">
       <ThemeToggle />
       {user && <div className="flex items-center justify-end gap-2">
+        <Link href="/tin-nhan" aria-label="Tin nhắn riêng" title="Tin nhắn riêng" className="header-link !min-h-9 !px-3"><MessageCircle aria-hidden="true" className="size-4" /></Link>
         <NotificationMenu unread={notifications.filter((item) => !item.readAt).length} items={notifications.map((item) => ({ id: item.id, contentId: item.contentId, contentTitle: item.content.title, actorName: actorNames.get(item.actorId) ?? "Bạn đọc", createdAt: item.createdAt.toISOString(), read: Boolean(item.readAt) }))} />
         <Link href="/ke-sach" className="header-link !min-h-9">Kệ sách</Link>
         <Link href={profile ? `/u/${profile.username}` : "/tai-khoan"} className="header-link !min-h-9">Hồ sơ</Link>

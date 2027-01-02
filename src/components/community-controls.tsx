@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { BookOpen, Check, Heart, MessageCircle, Send, Star, Trash2 } from "lucide-react";
 import { addComment, deleteComment, deleteReview, editComment, reportCommunityItem, saveReadingStatus, saveReview, toggleCommentLike } from "@/app/actions/community";
 import { deleteReadingStatus } from "@/app/actions/community";
+import { ConfirmButton } from "@/components/confirmation-dialog";
 
 const ratingLabels = ["", "Không thích", "Chưa hợp", "Ổn", "Hay", "Rất thích"];
 const readStates = [
@@ -24,14 +25,16 @@ export function ReadingStatusEditor({ contentId, status, progress, note }: { con
     data.set("contentId", contentId); data.set("status", selected);
     startTransition(async () => { try { await saveReadingStatus(data); setMessage("Đã lưu vào kệ sách."); } catch (error) { setMessage(error instanceof Error ? error.message : "Không lưu được."); } });
   }
-  function remove() {
+  async function remove() {
     const data = new FormData(); data.set("contentId", contentId);
-    startTransition(async () => { try { await deleteReadingStatus(data); setMessage("Đã xóa khỏi kệ sách."); setSelected("want"); } catch (error) { setMessage(error instanceof Error ? error.message : "Không xóa được."); } });
+    await deleteReadingStatus(data);
+    setMessage("Đã xóa khỏi kệ sách.");
+    setSelected("want");
   }
   return <form onSubmit={save} className="space-y-4">
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">{readStates.map(({ value, label, icon: Icon }) => <button key={value} type="button" onClick={() => setSelected(value)} aria-pressed={selected === value} className={`flex min-h-11 items-center justify-center gap-2 rounded-xl border px-3 text-sm font-medium transition-colors ${selected === value ? "border-moss bg-moss/10 text-moss" : "border-line bg-surface text-ink-muted hover:bg-paper"}`}><Icon className="size-4" />{label}</button>)}</div>
     <div className="grid gap-3 sm:grid-cols-[140px_1fr]"><label className="space-y-1 text-xs font-medium text-ink-muted">Tiến độ %<input name="progress" defaultValue={progress ?? ""} type="number" min="0" max="100" placeholder="Chưa đặt" className="field mt-1" /></label><label className="space-y-1 text-xs font-medium text-ink-muted">Ghi chú riêng<textarea name="note" defaultValue={note ?? ""} maxLength={2000} rows={2} placeholder="Chỉ bạn nhìn thấy ghi chú này" className="field mt-1 resize-y" /></label></div>
-    <div className="flex flex-wrap items-center gap-3"><button disabled={pending} className="button-primary">{pending ? "Đang lưu…" : "Lưu kệ sách"}</button>{status && <button type="button" onClick={remove} disabled={pending} className="button-secondary">Xóa khỏi kệ</button>}{message && <p role="status" className="text-sm text-ink-muted">{message}</p>}</div>
+    <div className="flex flex-wrap items-center gap-3"><button disabled={pending} className="button-primary">{pending ? "Đang lưu…" : "Lưu kệ sách"}</button>{status && <ConfirmButton title="Xóa khỏi kệ sách?" description="Trạng thái đọc, tiến độ và ghi chú riêng của tác phẩm này sẽ bị xóa khỏi kệ sách của bạn." confirmLabel="Xóa khỏi kệ" onConfirm={remove} className="button-secondary">Xóa khỏi kệ</ConfirmButton>}{message && <p role="status" className="text-sm text-ink-muted">{message}</p>}</div>
   </form>;
 }
 
@@ -46,6 +49,12 @@ export function StarRatingForm({ contentId, rating, comment }: { contentId: stri
     data.set("contentId", contentId); data.set("rating", String(selected));
     startTransition(async () => { try { await saveReview(data); setMessage("Đánh giá của bạn đã được lưu."); } catch (error) { setMessage(error instanceof Error ? error.message : "Không lưu được đánh giá."); } });
   }
+  async function remove() {
+    const data = new FormData(); data.set("contentId", contentId);
+    await deleteReview(data);
+    setSelected(0);
+    setMessage("Đã xóa đánh giá.");
+  }
   return <form onSubmit={submit} className="space-y-4">
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
       <div role="radiogroup" aria-label="Đánh giá từ 1 đến 5 sao" onMouseLeave={() => setHovered(0)} className="flex items-center gap-1">
@@ -54,7 +63,7 @@ export function StarRatingForm({ contentId, rating, comment }: { contentId: stri
       <span className="text-sm font-medium text-ink">{ratingLabels[hovered || selected] || "Chọn số sao"}</span>
     </div>
     <label className="block"><span className="sr-only">Nhận xét</span><textarea name="comment" defaultValue={comment ?? ""} maxLength={3000} rows={3} placeholder="Chia sẻ cảm nhận của bạn (không bắt buộc)" className="field resize-y" /></label>
-    <div className="flex flex-wrap items-center gap-3"><button disabled={pending || selected === 0} className="button-primary">{pending ? "Đang gửi…" : rating ? "Cập nhật đánh giá" : "Gửi đánh giá"}</button>{rating !== null && <button type="button" disabled={pending} onClick={() => { const data = new FormData(); data.set("contentId", contentId); startTransition(async () => { try { await deleteReview(data); setSelected(0); setMessage("Đã xóa đánh giá."); } catch (error) { setMessage(error instanceof Error ? error.message : "Không xóa được."); } }); }} className="button-secondary">Xóa đánh giá</button>}{message && <p role="status" className="text-sm text-ink-muted">{message}</p>}</div>
+    <div className="flex flex-wrap items-center gap-3"><button disabled={pending || selected === 0} className="button-primary">{pending ? "Đang gửi…" : rating ? "Cập nhật đánh giá" : "Gửi đánh giá"}</button>{rating !== null && <ConfirmButton title="Xóa đánh giá?" description="Đánh giá và nhận xét của bạn về tác phẩm này sẽ bị xóa khỏi cộng đồng." confirmLabel="Xóa đánh giá" onConfirm={remove} className="button-secondary">Xóa đánh giá</ConfirmButton>}{message && <p role="status" className="text-sm text-ink-muted">{message}</p>}</div>
   </form>;
 }
 
@@ -73,13 +82,13 @@ export function CommentActions({ id, contentId, userId, currentUserId, text, isL
   const owner = currentUserId === userId;
   function like() { const data = new FormData(); data.set("messageId", id); startTransition(async () => { try { await toggleCommentLike(data); } catch (error) { setMessage(error instanceof Error ? error.message : "Không thích được."); } }); }
   function edit(event: React.FormEvent<HTMLFormElement>) { event.preventDefault(); const data = new FormData(event.currentTarget); data.set("messageId", id); startTransition(async () => { try { await editComment(data); setEditing(false); setMessage("Đã cập nhật."); } catch (error) { setMessage(error instanceof Error ? error.message : "Không sửa được."); } }); }
-  function remove() { if (!window.confirm("Xóa bình luận này và các phản hồi bên dưới?")) return; const data = new FormData(); data.set("messageId", id); startTransition(async () => { try { await deleteComment(data); } catch (error) { setMessage(error instanceof Error ? error.message : "Không xóa được."); } }); }
+  async function remove() { const data = new FormData(); data.set("messageId", id); await deleteComment(data); }
   function report(event: React.FormEvent<HTMLFormElement>) { event.preventDefault(); const data = new FormData(event.currentTarget); data.set("targetType", "message"); data.set("targetId", id); startTransition(async () => { try { await reportCommunityItem(data); setMessage("Đã gửi báo cáo để xem xét."); } catch (error) { setMessage(error instanceof Error ? error.message : "Không gửi được báo cáo."); } }); }
   return <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
     {currentUserId && <button type="button" onClick={like} disabled={pending} className={`inline-flex items-center gap-1.5 ${isLiked ? "text-clay" : "text-ink-muted hover:text-clay"}`}><Heart className="size-4" fill={isLiked ? "currentColor" : "none"} />{isLiked ? "Đã thích" : "Thích"}</button>}
     {currentUserId && <button type="button" onClick={() => setReply(!reply)} className="inline-flex items-center gap-1.5 text-ink-muted hover:text-moss"><MessageCircle className="size-4" />Phản hồi</button>}
     {owner && <button type="button" onClick={() => setEditing(!editing)} className="text-ink-muted hover:text-ink">Sửa</button>}
-    {owner && <button type="button" onClick={remove} disabled={pending} className="text-danger">Xóa</button>}
+    {owner && <ConfirmButton title="Xóa bình luận này?" description="Bình luận và các phản hồi bên dưới sẽ bị xóa khỏi cuộc thảo luận. Hành động này không thể hoàn tác." onConfirm={remove}>Xóa</ConfirmButton>}
     {currentUserId && !owner && <details className="relative"><summary className="cursor-pointer text-ink-muted">Báo cáo</summary><form onSubmit={report} className="absolute left-0 top-full z-20 mt-2 w-64 rounded-xl border border-line bg-surface p-3 shadow-lg"><label className="mb-2 block text-xs font-medium">Lý do<textarea name="reason" required maxLength={1000} rows={2} className="field mt-1" /></label><button className="button-secondary !min-h-8 !px-2 !py-1 text-xs">Gửi báo cáo</button></form></details>}
     {message && <span role="status" className="text-ink-muted">{message}</span>}
     {editing && <form onSubmit={edit} className="basis-full space-y-2"><textarea name="text" defaultValue={text} required maxLength={2000} rows={3} className="field" /><button disabled={pending} className="button-secondary">Lưu sửa đổi</button></form>}
