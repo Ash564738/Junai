@@ -146,7 +146,11 @@ function continueJunaiSync() {
         batchNumber: batchesRun + 1,
         syncRunId: cursor.runId,
       });
-      const result = syncOneSheetBatch_(sheet, cursor.batchStart, cursor.runId);
+      const result = validateJunaiBatchResult_(
+        syncOneSheetBatch_(sheet, cursor.batchStart, cursor.runId),
+        sheet.getName(),
+        currentBatchStart,
+      );
       batchesRun++;
       logJunai_("batch.complete", {
         sheetName: result.sheetName,
@@ -198,25 +202,36 @@ function syncOneSheetBatch_(sheet, batchStart, runId) {
     const lastColumn = Math.max(sheet.getLastColumn(), 1);
     const headers = sheet.getRange(JUNAI_HEADER_ROW, 1, 1, lastColumn).getDisplayValues()[0];
     const imageColumn = findImageColumn_(headers);
-    if (imageColumn > 0) {
-      const rowRange = sheet.getRange(firstRow, 1, lastRow - firstRow + 1, lastColumn);
-      const values = rowRange.getValues();
-      const formulas = rowRange.getFormulas();
-      const displayValues = rowRange.getDisplayValues();
-      for (let index = 0; index < values.length; index++) {
-        const imageIndex = imageColumn - 1;
-        const cellValue = values[index][imageIndex];
-        const cellFormula = formulas[index][imageIndex];
-        const sourceImageUrl = imageSourceFromCell_(cellValue, cellFormula, displayValues[index][imageIndex]);
-        rowSnapshots.push({
-          sourceRow: firstRow + index,
-          rowFingerprint: buildJunaiRowFingerprint_(headers, displayValues[index], formulas[index]),
-          formulas: formulas[index],
-          imageDetected: Boolean(cellValue || cellFormula || displayValues[index][imageIndex]),
-          sourceImageUrl,
-        });
-      }
+    if (imageColumn <= 0) throw new Error(`Image column not found in ${sheet.getName()} header row.`);
+    const rowRange = sheet.getRange(firstRow, 1, lastRow - firstRow + 1, lastColumn);
+    const values = rowRange.getValues();
+    const formulas = rowRange.getFormulas();
+    const displayValues = rowRange.getDisplayValues();
+    if (values.length !== lastRow - firstRow + 1 || formulas.length !== values.length || displayValues.length !== values.length) {
+      throw new Error(`Incomplete row data received from ${sheet.getName()} for rows ${firstRow}-${lastRow}.`);
     }
+    for (let index = 0; index < values.length; index++) {
+      if (values[index].length < headers.length ||
+          formulas[index].length < headers.length ||
+          displayValues[index].length < headers.length) {
+        throw new Error(`Incomplete column data received from ${sheet.getName()} row ${firstRow + index}.`);
+      }
+      const imageIndex = imageColumn - 1;
+      const cellValue = values[index][imageIndex];
+      const cellFormula = formulas[index][imageIndex];
+      const sourceImageUrl = imageSourceFromCell_(cellValue, cellFormula, displayValues[index][imageIndex]);
+      rowSnapshots.push({
+        sourceRow: firstRow + index,
+        rowFingerprint: buildJunaiRowFingerprint_(headers, displayValues[index], formulas[index]),
+        formulas: formulas[index],
+        imageDetected: Boolean(cellValue || cellFormula || displayValues[index][imageIndex]),
+        sourceImageUrl,
+      });
+    }
+  }
+  const expectedSnapshots = Math.max(0, lastRow - firstRow + 1);
+  if (rowSnapshots.length !== expectedSnapshots) {
+    throw new Error(`Expected ${expectedSnapshots} row snapshots from ${sheet.getName()}, received ${rowSnapshots.length}.`);
   }
   return postJunai_("/api/sync-sheet", {
     sheet: sheet.getName(),
@@ -224,6 +239,36 @@ function syncOneSheetBatch_(sheet, batchStart, runId) {
     runId,
     rowSnapshots,
   });
+}
+
+function validateJunaiBatchResult_(result, expectedSheetName, expectedBatchStart) {
+  if (!result || typeof result !== "object" ||
+      result.ok !== true ||
+      result.sheetName !== expectedSheetName ||
+      result.batchStart !== expectedBatchStart ||
+      !Number.isSafeInteger(result.totalRows) || result.totalRows < 0 ||
+      typeof result.done !== "boolean" ||
+      (result.done ? result.nextBatch !== null : !Number.isSafeInteger(result.nextBatch))) {
+    throw new Error(`Invalid or incomplete batch response for ${expectedSheetName} at offset ${expectedBatchStart}.`);
+  }
+
+  const completedReplay = result.done && result.processedRows === 0;
+  const expectedProcessedRows = Math.max(0, Math.min(JUNAI_BATCH_SIZE, result.totalRows - expectedBatchStart));
+  if (!Number.isSafeInteger(result.processedRows) ||
+      (!completedReplay && result.processedRows !== expectedProcessedRows)) {
+    throw new Error(`Batch row count mismatch for ${expectedSheetName} at offset ${expectedBatchStart}; cursor will not advance.`);
+  }
+  if (!completedReplay) {
+    const counts = [result.savedRows, result.reviewRows, result.skippedRows];
+    if (counts.some(count => !Number.isSafeInteger(count) || count < 0) ||
+        counts.reduce((total, count) => total + count, 0) !== result.processedRows) {
+      throw new Error(`Batch outcome counts do not cover every row for ${expectedSheetName} at offset ${expectedBatchStart}; cursor will not advance.`);
+    }
+  }
+  if (!result.done && (result.processedRows === 0 || result.nextBatch !== expectedBatchStart + result.processedRows)) {
+    throw new Error(`Unexpected next batch offset for ${expectedSheetName}; cursor will not advance.`);
+  }
+  return result;
 }
 
 function findImageColumn_(headers) {
@@ -247,7 +292,7 @@ function imageSourceFromCell_(value, formula, displayValue) {
 }
 
 function buildJunaiRowFingerprint_(headers, row, formulas) {
-  const normalize = value => String(value == null ? "" : value).normalize("NFC").trim().replace(/\s+/g, " ");
+  const normalize = value => String(value == null ? "" : value).normalize("NFC").replace(/\r\n?/g, "\n").trim();
   const trimEmpty = values => {
     const result = values.map(normalize);
     while (result.length && result[result.length - 1] === "") result.pop();

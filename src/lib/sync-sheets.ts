@@ -11,10 +11,10 @@ import {
 } from "./sheet-mapping";
 import { buildContentKey, buildStableKey, normalizeKey } from "./content-key";
 import { isCloudinaryImageAvailable, uploadImageFromUrlWithHash } from "./image-uploader";
-import { cleanGenreTags, normalizeGenreKey } from "./genre-cleaner";
+import { normalizeGenreKey } from "./genre-cleaner";
+import { cleanSheetCell, cleanSheetText, parseSheetListCell } from "./sheet-data-cleaner";
 import {
   buildImageFingerprint,
-  buildMetadataFingerprint,
   buildReviewIdentityKey,
   buildRowFingerprint,
   fingerprint,
@@ -140,7 +140,7 @@ function detectHeaderRow(
     }
   }
 
-  const headers = (rows[bestIndex] ?? []).map((h) => String(h).trim());
+  const headers = (rows[bestIndex] ?? []).map((header) => cleanSheetText(String(header ?? "")));
 
   log(sheetName, "header detected", {
     bestIndex,
@@ -179,42 +179,41 @@ function getCell(
   if (idx < 0) return null;
 
   const value = row[idx];
-  return value == null ? null : cleanText(String(value));
-}
-
-function cleanText(value: string): string {
-  return value.normalize("NFC").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
-    .replace(/<\/?[a-z][^>]*>/gi, "").replace(/&nbsp;/gi, " ").replace(/[ \t]+/g, " ").trim();
+  return cleanSheetCell(value);
 }
 
 function normalizeStatus(value: string | null): string | null {
   if (!value) return null;
-  const label = cleanText(value);
+  const label = cleanSheetText(value);
   const key = normalizeGenreKey(label);
   if (["hoan", "end", "completed", "complete"].includes(key)) return "Hoàn";
-  if (key.includes("chua co ban dich")) return "Chưa có bản dịch";
-  if (key.includes("on going")) return key.includes("dich") ? "On-going dịch" : "On-going";
-  if (key.includes("drop") && key.includes("nha dich")) return "Nhà dịch drop";
-  if (key.includes("bay mau")) return "Nhà dịch bay màu";
+  if (key === "chua co ban dich") return "Chưa có bản dịch";
+  if (["on going", "ongoing"].includes(key)) return "On-going";
+  if (["on going dich", "ongoing dich"].includes(key)) return "On-going dịch";
+  if (["drop nha dich", "nha dich drop"].includes(key)) return "Nhà dịch drop";
+  if (key === "nha dich bay mau") return "Nhà dịch bay màu";
   if (key === "drop") return "Drop";
   return label;
 }
 
 function normalizeAccessUrl(value: string | null): string | null {
+  if (!value) return null;
+  const cleaned = cleanSheetText(value);
   const candidate = extractFirstUrl(value);
-  if (!candidate) return null;
+  if (!candidate) return cleaned || null;
+  if (candidate !== cleaned) return cleaned || null;
   try {
     const url = new URL(candidate);
     return ["https:", "http:"].includes(url.protocol) ? url.toString() : null;
-  } catch { return null; }
+  } catch { return cleaned || null; }
 }
 
 function parseMultiValue(value: string | null): string[] {
-  if (!value) return [];
-  return value
-    .split(/[\r\n,;|，、；]+/u)
-    .map((s) => s.trim())
-    .filter(Boolean);
+  return parseSheetListCell(value);
+}
+
+function preserveCellAsList(value: string | null): string[] {
+  return value ? [value] : [];
 }
 
 function extractFirstUrl(text: string | null): string | null {
@@ -293,10 +292,10 @@ function normalizedContentData(data: {
   xuatBan: string | null;
   whereToAccess: string | null;
 }) {
-  const normalize = (value: string | null) => value ? cleanText(value) : null;
+  const normalize = (value: string | null) => value ? cleanSheetText(value) : null;
   return {
     type: data.type,
-    title: cleanText(data.title),
+    title: cleanSheetText(data.title),
     author: normalize(data.author),
     doujinshiTitle: normalize(data.doujinshiTitle),
     doujinka: normalize(data.doujinka),
@@ -319,97 +318,79 @@ function metadataFingerprintForRow(
   headers: string[],
   row: string[],
 ): string {
-  const specialData: Record<string, string | null> = {};
-  for (const [field, candidates] of Object.entries(mapping.specialCols)) {
-    specialData[field] = getCell(headers, row, candidates);
+  const imageHeaders = new Set(mapping.imageCols.map(normalizeGenreKey));
+  const retainedIndexes = headers.flatMap((header, index) =>
+    imageHeaders.has(normalizeGenreKey(header)) ? [] : [index],
+  );
+  return buildRowFingerprint(
+    retainedIndexes.map((index) => headers[index]),
+    retainedIndexes.map((index) => row[index] ?? ""),
+  );
+}
+
+function validateSheetHeaders(
+  headers: string[],
+  mapping: (typeof SHEET_MAPPING)[SheetName],
+  sheetName: SheetName,
+) {
+  const normalizedHeaders = headers.map(normalizeKey);
+  const duplicates = normalizedHeaders.filter((header, index) =>
+    Boolean(header) && normalizedHeaders.indexOf(header) !== index,
+  );
+  if (duplicates.length) {
+    throw new Error(`Ambiguous duplicate headers in ${sheetName}: ${[...new Set(duplicates)].join(", ")}.`);
   }
-  const normalizedData = normalizedContentData({
-    type: mapping.type,
-    title: getCell(headers, row, mapping.titleCols) ?? "",
-    author: specialData.author ?? null,
-    doujinshiTitle: specialData.doujinshiTitle ?? null,
-    doujinka: specialData.doujinka ?? null,
-    fanficTitle: specialData.fanficTitle ?? null,
-    cp: specialData.cp ?? null,
-    originalWork: specialData.originalWork ?? null,
-    purityTags: parseMultiValue(getCell(headers, row, COMMON_COLS.purityTags)),
-    status: normalizeStatus(getCell(headers, row, COMMON_COLS.status)),
-    noteTags: parseMultiValue(getCell(headers, row, COMMON_COLS.noteTags)),
-    warningTags: parseMultiValue(getCell(headers, row, COMMON_COLS.warningTags)),
-    genres: cleanGenreTags([getCell(headers, row, mapping.genreCols)]),
-    summary: getCell(headers, row, COMMON_COLS.summary),
-    xuatBan: specialData.xuatBan ?? null,
-    whereToAccess: normalizeAccessUrl(getCell(headers, row, mapping.accessCols)),
+  for (const [field, candidates] of [["title", mapping.titleCols], ["image", mapping.imageCols]] as const) {
+    if (findHeaderIndex(headers, candidates) < 0) {
+      throw new Error(`Required ${field} column is missing from ${sheetName}.`);
+    }
+  }
+}
+
+function validateRowsStayWithinHeaders(
+  rows: string[][],
+  formulas: string[][],
+  headers: string[],
+  firstSourceRow: number,
+  sheetName: SheetName,
+) {
+  rows.forEach((row, rowIndex) => {
+    const formulaRow = formulas[rowIndex] ?? [];
+    const columnCount = Math.max(row.length, formulaRow.length);
+    for (let columnIndex = 0; columnIndex < columnCount; columnIndex++) {
+      const hasData = Boolean(cleanSheetCell(row[columnIndex]));
+      const hasFormula = Boolean(String(formulaRow[columnIndex] ?? "").trim());
+      if (columnIndex >= headers.length && (hasData || hasFormula)) {
+        throw new Error(`Unheaded data in ${sheetName} row ${firstSourceRow + rowIndex}, column ${columnIndex + 1}; refusing to shift or guess columns.`);
+      }
+      if (columnIndex < headers.length && !normalizeKey(headers[columnIndex]) && (hasData || hasFormula)) {
+        throw new Error(`Data under an unnamed column in ${sheetName} row ${firstSourceRow + rowIndex}, column ${columnIndex + 1}; refusing to guess its meaning.`);
+      }
+    }
   });
-  return buildMetadataFingerprint(normalizedData);
 }
 
 async function findIdentityCandidates(params: {
   spreadsheetId: string;
   sheetId: number;
-  sheetName: SheetName;
   rowFingerprint: string;
   metadataFingerprint: string;
-  normalizedData: ReturnType<typeof normalizedContentData>;
 }) {
-  const { spreadsheetId, sheetId, sheetName, rowFingerprint, metadataFingerprint, normalizedData } = params;
-  const [knownRows, possibleMetadata] = await Promise.all([
-    prisma.sheetRowSnapshot.findMany({
-      where: {
-        spreadsheetId,
-        sheetId,
-        contentId: { not: null },
-        syncRun: { status: "completed" },
-        OR: [{ rowFingerprint }, { metadataFingerprint }],
-      },
-      select: { contentId: true, rowFingerprint: true, metadataFingerprint: true },
-      take: 500,
-    }),
-    prisma.content.findMany({
-      where: {
-        sheetName,
-        type: normalizedData.type,
-        title: normalizedData.title,
-        author: normalizedData.author,
-        doujinshiTitle: normalizedData.doujinshiTitle,
-        doujinka: normalizedData.doujinka,
-        fanficTitle: normalizedData.fanficTitle,
-        cp: normalizedData.cp,
-        originalWork: normalizedData.originalWork,
-        status: normalizedData.status,
-        summary: normalizedData.summary,
-        xuatBan: normalizedData.xuatBan,
-        whereToAccess: normalizedData.whereToAccess,
-      },
-      select: {
-        id: true,
-        type: true,
-        title: true,
-        author: true,
-        doujinshiTitle: true,
-        doujinka: true,
-        fanficTitle: true,
-        cp: true,
-        originalWork: true,
-        purityTags: true,
-        status: true,
-        noteTags: true,
-        warningTags: true,
-        genres: true,
-        summary: true,
-        xuatBan: true,
-        whereToAccess: true,
-      },
-    }),
-  ]);
-  return [
-    ...knownRows.flatMap((item) => item.contentId
-      ? [{ contentId: item.contentId, rowFingerprint: item.rowFingerprint, metadataFingerprint: item.metadataFingerprint }]
-      : []),
-    ...possibleMetadata
-      .filter((item) => buildMetadataFingerprint(normalizedContentData(item)) === metadataFingerprint)
-      .map((item) => ({ contentId: item.id, rowFingerprint: "", metadataFingerprint })),
-  ];
+  const { spreadsheetId, sheetId, rowFingerprint, metadataFingerprint } = params;
+  const knownRows = await prisma.sheetRowSnapshot.findMany({
+    where: {
+      spreadsheetId,
+      sheetId,
+      contentId: { not: null },
+      syncRun: { status: "completed" },
+      OR: [{ rowFingerprint }, { metadataFingerprint }],
+    },
+    select: { contentId: true, sourceRow: true, rowFingerprint: true, metadataFingerprint: true },
+    take: 500,
+  });
+  return knownRows.flatMap((item) => item.contentId
+    ? [{ contentId: item.contentId, sourceRow: item.sourceRow, rowFingerprint: item.rowFingerprint, metadataFingerprint: item.metadataFingerprint }]
+    : []);
 }
 
 async function recordSyncError(
@@ -526,16 +507,17 @@ async function syncContentRow(params: {
       { sourceImageUrl },
     );
   }
-  const imageHeaders = new Set(mapping.imageCols.map(normalizeGenreKey));
   const imageColumnIndex = findHeaderIndex(headers, mapping.imageCols);
   const imageFormula = overrideIsCurrent && imageColumnIndex >= 0
     ? imageOverride?.formulas[imageColumnIndex] ?? null
     : null;
-  const rawData = Object.fromEntries(headers.flatMap((header, index) =>
-    imageHeaders.has(normalizeGenreKey(header))
-      ? []
-      : [[cleanText(header) || `column_${index + 1}`, row[index] ?? null]],
-  ));
+  const rawData = Object.fromEntries(headers.map((header, index) => {
+    const formula = overrideIsCurrent ? imageOverride?.formulas[index] ?? "" : "";
+    return [
+      cleanSheetCell(header) ?? `column_${index + 1}`,
+      formula.startsWith("=") ? formula : row[index] ?? null,
+    ];
+  }));
   const contentFields = {
     type: mapping.type as ContentType,
     title,
@@ -547,9 +529,9 @@ async function syncContentRow(params: {
     originalWork: specialData.originalWork ?? null,
     purityTags: parseMultiValue(getCell(headers, row, COMMON_COLS.purityTags)),
     status: normalizeStatus(getCell(headers, row, COMMON_COLS.status)),
-    noteTags: parseMultiValue(getCell(headers, row, COMMON_COLS.noteTags)),
-    warningTags: parseMultiValue(getCell(headers, row, COMMON_COLS.warningTags)),
-    genres: cleanGenreTags([getCell(headers, row, mapping.genreCols)]),
+    noteTags: preserveCellAsList(getCell(headers, row, COMMON_COLS.noteTags)),
+    warningTags: preserveCellAsList(getCell(headers, row, COMMON_COLS.warningTags)),
+    genres: parseMultiValue(getCell(headers, row, mapping.genreCols)),
     summary: getCell(headers, row, COMMON_COLS.summary),
     whereToAccess: normalizeAccessUrl(getCell(headers, row, mapping.accessCols)),
     xuatBan: specialData.xuatBan ?? null,
@@ -572,7 +554,7 @@ async function syncContentRow(params: {
     xuatBan: contentFields.xuatBan ?? null,
     whereToAccess: contentFields.whereToAccess,
   });
-  const metadataFingerprint = buildMetadataFingerprint(normalizedData);
+  const metadataFingerprint = metadataFingerprintForRow(mapping, headers, fingerprintRow);
   let imageFingerprint = buildImageFingerprint(sourceImageUrl);
   const snapshot = await prisma.sheetRowSnapshot.upsert({
     where: { syncRunId_sourceRow: { syncRunId, sourceRow: sheetRow } },
@@ -607,12 +589,10 @@ async function syncContentRow(params: {
   const candidates = await findIdentityCandidates({
     spreadsheetId,
     sheetId,
-    sheetName,
     rowFingerprint,
     metadataFingerprint,
-    normalizedData,
   });
-  const resolution = resolveIdentity(rowFingerprint, metadataFingerprint, candidates, duplicateInSource);
+  const resolution = resolveIdentity(rowFingerprint, metadataFingerprint, candidates, duplicateInSource, sheetRow);
   if (shouldBootstrapNewRow(bootstrapImport, resolution, duplicateInSource)) {
     const contentKey = buildContentKey(sheetName, sheetRow);
     const content = await prisma.content.upsert({
@@ -1039,7 +1019,9 @@ export async function syncSheetBatch(
     throw new Error(`Could not confidently identify the header row in ${sheetName}; no rows were synchronized.`);
   }
 
+  validateSheetHeaders(headers, mapping, sheetName);
   const dataRows = rows.slice(dataStartRowIndex);
+  validateRowsStayWithinHeaders(dataRows, formulaRows.slice(dataStartRowIndex), headers, dataStartRowNumber, sheetName);
   const canonicalRows = dataRows.map((row, rowIndex) => row.map((value, columnIndex) => {
     const formula = formulaRows[dataStartRowIndex + rowIndex]?.[columnIndex] ?? "";
     return formula.startsWith("=") ? formula : value;
@@ -1078,6 +1060,9 @@ export async function syncSheetBatch(
   const batchRows = dataRows.slice(batchStart, end);
   const firstBatchSourceRow = dataStartRowNumber + batchStart;
   const lastBatchSourceRow = firstBatchSourceRow + batchRows.length - 1;
+  if (source === "apps-script" && rowSnapshots.size !== batchRows.length) {
+    throw new Error(`Incomplete Apps Script row snapshots for ${sheetName} batch ${batchStart}; expected ${batchRows.length}, received ${rowSnapshots.size}.`);
+  }
   for (const sourceRow of rowSnapshots.keys()) {
     if (sourceRow < firstBatchSourceRow || sourceRow > lastBatchSourceRow) {
       throw new Error(`Row snapshot source row ${sourceRow} is outside the current ${sheetName} batch.`);
@@ -1087,11 +1072,10 @@ export async function syncSheetBatch(
     }
   }
   const duplicateKeys = new Map<string, number>();
-  const metadataKeys = dataRows.map((row) => {
-    const key = metadataFingerprintForRow(mapping, headers, row);
+  const rowFingerprints = canonicalRows.map((row) => buildRowFingerprint(headers, row));
+  for (const key of rowFingerprints) {
     duplicateKeys.set(key, (duplicateKeys.get(key) ?? 0) + 1);
-    return key;
-  });
+  }
 
   log(scope, "batch resolved", {
     headerRowNumber,
@@ -1128,7 +1112,7 @@ export async function syncSheetBatch(
       sheetId,
       syncRunId,
       imageOverride,
-      duplicateInSource: (duplicateKeys.get(metadataKeys[batchStart + i]) ?? 0) > 1,
+      duplicateInSource: (duplicateKeys.get(rowFingerprints[batchStart + i]) ?? 0) > 1,
       bootstrapImport: syncRun.bootstrapImport,
     });
     if (result === "saved") savedRows += 1;

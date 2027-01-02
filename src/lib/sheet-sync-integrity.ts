@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 export type IdentityCandidate = {
   contentId: string;
+  sourceRow?: number;
   rowFingerprint?: string;
   metadataFingerprint: string;
 };
@@ -33,8 +34,16 @@ function trimTrailingEmpty(values: readonly unknown[]): unknown[] {
   return result;
 }
 
+function exactSourceValue(value: unknown): unknown {
+  return typeof value === "string"
+    ? value.normalize("NFC").replace(/\r\n?/g, "\n").trim()
+    : value ?? "";
+}
+
 export function buildRowFingerprint(headers: readonly unknown[], row: readonly unknown[]): string {
-  return fingerprint([trimTrailingEmpty(headers), trimTrailingEmpty(row)]);
+  const canonicalHeaders = trimTrailingEmpty(headers.map(exactSourceValue));
+  const canonicalRow = trimTrailingEmpty(row.map(exactSourceValue));
+  return createHash("sha256").update(JSON.stringify([canonicalHeaders, canonicalRow])).digest("hex");
 }
 
 export function buildMetadataFingerprint(normalizedData: Record<string, unknown>): string {
@@ -54,6 +63,7 @@ export function resolveIdentity(
   metadataFingerprint: string,
   candidates: readonly IdentityCandidate[],
   duplicateInSource: boolean,
+  sourceRow?: number,
 ): IdentityResolution {
   if (duplicateInSource) return { kind: "review", reason: "duplicate-source-row" };
 
@@ -67,7 +77,8 @@ export function resolveIdentity(
 
   const metadataIds = [...new Set(
     candidates
-      .filter((candidate) => candidate.metadataFingerprint === metadataFingerprint)
+      .filter((candidate) => candidate.metadataFingerprint === metadataFingerprint &&
+        candidate.sourceRow === sourceRow)
       .map((candidate) => candidate.contentId),
   )];
   if (metadataIds.length === 1) return { kind: "matched", contentId: metadataIds[0], reason: "exact-metadata" };

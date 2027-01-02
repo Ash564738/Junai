@@ -7,7 +7,7 @@ import { SHEET_NAMES, type SheetName } from "@/lib/sheet-mapping";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const BATCH_SIZE = 100;
+const BATCH_SIZE = 25;
 
 function isSheetName(value: string | null): value is SheetName {
   return !!value && (SHEET_NAMES as readonly string[]).includes(value);

@@ -14,6 +14,7 @@ import {
 } from "../src/lib/sheet-sync-integrity";
 import { buildContentKey } from "../src/lib/content-key";
 import { isSupportedImageBuffer } from "../src/lib/image-uploader";
+import { cleanSheetCell, cleanSheetText, parseSheetListCell } from "../src/lib/sheet-data-cleaner";
 
 const metadataA = buildMetadataFingerprint({ title: "Story A", author: "Writer A", genres: ["drama"] });
 const rowA = buildRowFingerprint(["Title", "Author", "Cover"], ["Story A", "Writer A", "https://img/a.jpg"]);
@@ -30,8 +31,44 @@ test("moving a complete row preserves the matched Content ID", () => {
 test("an image-only change matches only the unique exact metadata identity", () => {
   const newImageRow = buildRowFingerprint(["Title", "Author", "Cover"], ["Story A", "Writer A", "https://img/a2.jpg"]);
   assert.deepEqual(resolveIdentity(newImageRow, metadataA, [
-    { contentId: "content-a", rowFingerprint: rowA, metadataFingerprint: metadataA },
-  ], false), { kind: "matched", contentId: "content-a", reason: "exact-metadata" });
+    { contentId: "content-a", sourceRow: 4, rowFingerprint: rowA, metadataFingerprint: metadataA },
+  ], false, 4), { kind: "matched", contentId: "content-a", reason: "exact-metadata" });
+});
+
+test("records with different original columns or images are not collapsed by metadata similarity", () => {
+  const original = buildRowFingerprint(["Title", "Author", "Note"], ["Story A", "Writer A", "Original note"]);
+  const changed = buildRowFingerprint(["Title", "Author", "Note"], ["Story A", "Writer A", "Different note"]);
+  assert.notEqual(changed, original);
+  assert.deepEqual(resolveIdentity(
+    buildRowFingerprint(["Title", "Author", "Cover"], ["Story A", "Writer A", "https://img/other.jpg"]),
+    metadataA,
+    [{ contentId: "content-a", sourceRow: 4, rowFingerprint: rowA, metadataFingerprint: metadataA }],
+    false,
+    5,
+  ), { kind: "review", reason: "unrecognized" });
+});
+
+test("sheet text cleaning preserves meaning, line breaks, punctuation, and Unicode", () => {
+  assert.equal(cleanSheetText("  Cafe\u0301,  山田\t😊\r\n\nText\u0000  "), "Café, 山田 😊\n\nText");
+  assert.equal(cleanSheetCell("   "), null);
+  assert.equal(cleanSheetCell("N/A"), "N/A");
+  assert.equal(cleanSheetCell("-"), "-");
+  assert.equal(cleanSheetCell("."), ".");
+});
+
+test("quoted list values keep embedded commas and their original punctuation", () => {
+  assert.deepEqual(parseSheetListCell('tag one,"tag, with comma"\r\ntag three'), [
+    "tag one",
+    '"tag, with comma"',
+    "tag three",
+  ]);
+});
+
+test("exact source fingerprints ignore only safe cell-boundary and line-ending differences", () => {
+  const baseline = buildRowFingerprint(["Title", "Note"], ["Story", "line one\nline two"]);
+  assert.equal(buildRowFingerprint([" Title ", "Note"], [" Story ", "line one\r\nline two"]), baseline);
+  assert.notEqual(buildRowFingerprint(["Title", "Note"], ["Story", "line  one\nline two"]), baseline);
+  assert.notEqual(buildRowFingerprint(["Title", "Note"], ["story", "line one\nline two"]), baseline);
 });
 
 test("a title change without confirmed history is sent to review", () => {
@@ -132,9 +169,18 @@ test("Apps Script contains no spreadsheet write operations and row images are sc
   assert.match(script, /execution\.budget-stop/);
   assert.match(script, /cursorPreserved:\s*Boolean\(cursor\)/);
   assert.match(script, /reviewRows:\s*result\.reviewRows/);
+  assert.match(script, /validateJunaiBatchResult_/);
+  assert.match(script, /rowSnapshots\.length !== expectedSnapshots/);
   const syncSheets = readFileSync(new URL("../src/lib/sync-sheets.ts", import.meta.url), "utf8");
   assert.match(syncSheets, /reviewRows:\s*number/);
   assert.match(syncSheets, /processedRows,\s*savedRows,\s*reviewRows,\s*skippedRows/);
+  const syncRoute = readFileSync(new URL("../src/app/api/sync-sheet/route.ts", import.meta.url), "utf8");
+  assert.match(syncRoute, /const BATCH_SIZE = 25/);
+  assert.match(syncSheets, /source === "apps-script" && rowSnapshots\.size !== batchRows\.length/);
+  const resetScript = readFileSync(new URL("../scripts/reset-junai-data.ts", import.meta.url), "utf8");
+  assert.match(resetScript, /--confirm=RESET_JUNAI_DATA_AND_MEDIA/);
+  assert.match(resetScript, /prefix:\s*JUNAI_CLOUDINARY_PREFIX/);
+  assert.doesNotMatch(resetScript, /delete_all_resources/);
   assert.match(script, /function logJunai_/);
   assert.match(script, /logJunai_\("batch\.start"/);
   assert.match(script, /logJunai_\("batch\.complete"/);

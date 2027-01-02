@@ -8,10 +8,9 @@
     "postinstall": "prisma generate",
     "start": "next start",
     "db:migrate:deploy": "prisma migrate deploy",
-    "db:backfill-stable-keys": "tsx scripts/backfill-stable-keys.ts",
     "db:clear-content-images": "tsx scripts/clear-content-images.ts",
+    "db:reset-junai-data": "tsx scripts/reset-junai-data.ts",
     "db:clean-genres": "tsx scripts/clean-content-genres.ts",
-    "db:verify-community": "tsx scripts/verify-community-db.ts",
     "test": "tsx --test tests/content-query.test.ts tests/sheet-sync-integrity.test.ts",
     "test:sync-integrity": "tsx --test tests/sheet-sync-integrity.test.ts",
     "test:content-query": "tsx --test tests/content-query.test.ts"
