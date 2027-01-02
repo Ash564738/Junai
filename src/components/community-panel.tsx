@@ -29,7 +29,7 @@ export async function CommunityPanel({ contentId, discussionSort = "newest", rev
 
   return <CommunityTabs
     ratings={<section id="ratings" className="scroll-mt-28">
-      <div className="rounded-3xl border border-line bg-canvas p-5 sm:p-7">
+      <div className="rounded-3xl border border-line bg-surface p-5 sm:p-7">
         <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
           <div><p className="eyebrow mb-1">CẢM NHẬN CỘNG ĐỒNG</p><h2 className="text-xl font-semibold">Đánh giá</h2></div>
           {user ? <ReviewEditorButton contentId={contentId} rating={ownReview?.rating ?? null} comment={ownReview?.comment ?? null} isSpoiler={ownReview?.isSpoiler ?? false} /> : <Link className="button-secondary" href="/dang-nhap">Viết đánh giá</Link>}
@@ -44,7 +44,7 @@ export async function CommunityPanel({ contentId, discussionSort = "newest", rev
     </section>}
     discussion={<section id="discussion" className="scroll-mt-28">
       <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><div><p className="eyebrow mb-1">CỘNG ĐỒNG JUNAI</p><h2 className="text-xl font-semibold">Thảo luận về tác phẩm</h2></div><div className="flex items-center gap-3"><span className="text-sm text-ink-muted">{messages.length} gần đây</span><DiscussionSortSelect contentId={contentId} value={discussionSort} /></div></div>
-      <div className="rounded-3xl border border-line bg-canvas p-4 sm:p-6">
+      <div className="rounded-3xl border border-line bg-surface p-4 sm:p-6">
         {user ? <div className="mb-6"><CommentComposer contentId={contentId} /></div> : <p className="mb-6 rounded-2xl bg-paper p-4 text-sm text-ink-muted"><Link href="/dang-nhap" className="font-semibold text-moss underline underline-offset-4">Đăng nhập</Link> để tham gia trò chuyện.</p>}
         {messages.length ? <div className="space-y-3">{messages.map((comment) => <article key={comment.id} className="flex gap-3 rounded-2xl border border-line bg-surface p-4">
           <Avatar src={byUser.get(comment.userId)?.avatarUrl} name={byUser.get(comment.userId)?.displayName ?? "Bạn đọc"} />

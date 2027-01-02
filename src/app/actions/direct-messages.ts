@@ -38,6 +38,71 @@ async function ensureNotBlocked(userId: string, peerId: string) {
   if (block) throw new Error("Không thể gửi tin nhắn trong cuộc trò chuyện này.");
 }
 
+export async function loadDirectMessageWidget(username?: string) {
+  const user = await requireUser();
+  const conversations = await prisma.directConversation.findMany({
+    where: { OR: [{ userAId: user.id }, { userBId: user.id }] },
+    orderBy: { updatedAt: "desc" },
+    take: 30,
+    include: { messages: { orderBy: { createdAt: "desc" }, take: 1, select: { text: true } } },
+  });
+  const peerIds = conversations.map((item) => item.userAId === user.id ? item.userBId : item.userAId);
+  const profiles = await prisma.profile.findMany({
+    where: { userId: { in: peerIds } },
+    select: { userId: true, username: true, displayName: true, avatarUrl: true },
+  });
+  const profileById = new Map(profiles.map((profile) => [profile.userId, profile]));
+  const listed = conversations.flatMap((conversation) => {
+    const peerId = conversation.userAId === user.id ? conversation.userBId : conversation.userAId;
+    const profile = profileById.get(peerId);
+    return profile ? [{
+      username: profile.username,
+      displayName: profile.displayName,
+      avatarUrl: profile.avatarUrl,
+      latestText: conversation.messages[0]?.text ?? "",
+    }] : [];
+  });
+
+  if (!username) return { userId: user.id, conversations: listed, selected: null };
+  const normalizedUsername = username.trim().toLowerCase();
+  if (!/^[a-z0-9_]{3,24}$/.test(normalizedUsername)) throw new Error("Tài khoản nhận tin không hợp lệ.");
+  const profile = await prisma.profile.findUnique({
+    where: { username: normalizedUsername },
+    select: { userId: true, username: true, displayName: true, avatarUrl: true, isPublic: true },
+  });
+  if (!profile || profile.userId === user.id) throw new Error("Không tìm thấy người nhận.");
+  const [userAId, userBId] = [user.id, profile.userId].sort();
+  const conversation = await prisma.directConversation.findUnique({
+    where: { userAId_userBId: { userAId, userBId } },
+    select: { id: true },
+  });
+  if (!profile.isPublic && !conversation) throw new Error("Không tìm thấy người nhận.");
+  const [messages, block] = await Promise.all([
+    conversation ? prisma.directMessage.findMany({
+      where: { conversationId: conversation.id },
+      orderBy: { createdAt: "desc" },
+      take: 60,
+      select: { id: true, senderId: true, text: true },
+    }) : Promise.resolve([]),
+    prisma.directMessageBlock.findFirst({
+      where: { OR: [{ blockerId: user.id, blockedId: profile.userId }, { blockerId: profile.userId, blockedId: user.id }] },
+      select: { blockerId: true },
+    }),
+  ]);
+  const blockedByMe = block?.blockerId === user.id;
+  return {
+    userId: user.id,
+    conversations: listed,
+    selected: {
+      username: profile.username,
+      displayName: profile.displayName,
+      messages: messages.reverse(),
+      blocked: Boolean(block),
+      blockedByMe,
+    },
+  };
+}
+
 export async function sendDirectMessage(formData: FormData) {
   const user = await requireUser();
   const username = usernameFrom(formData);

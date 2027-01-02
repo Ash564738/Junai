@@ -44,11 +44,6 @@ export default async function ContentDetailPage({ params, searchParams }: { para
             <p className="eyebrow mb-3">THỂ LOẠI</p>
             <div className="flex flex-wrap gap-2">{item.genres.map((genre) => <Link key={genre} href={`/tim-kiem?q=${encodeURIComponent(genre)}`} className="rounded-full border border-line bg-canvas px-3 py-1.5 text-sm text-ink-muted transition-colors hover:border-moss hover:text-moss">{genre}</Link>)}</div>
           </div>}
-          {(item.purityTags.length > 0 || item.noteTags.length > 0) && <div className="mt-5 border-t border-line pt-5">
-            <p className="eyebrow mb-3">ĐỘ KHIẾT</p>
-            {!!item.purityTags.length && <div className="flex flex-wrap gap-2">{item.purityTags.map((tag) => <span key={tag} style={purityTagStyle(tag)} className="rounded-full px-3 py-1.5 text-sm ring-1 ring-inset">{tag}</span>)}</div>}
-            {!!item.noteTags.length && <ul className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-sm leading-6 text-ink-muted">{item.noteTags.map((tag, index) => <li key={`${index}-${tag}`}>{tag}</li>)}</ul>}
-          </div>}
           {details.length > 0 && <dl className="mt-5 grid gap-x-6 gap-y-3 border-t border-line pt-5 text-sm sm:grid-cols-2">{details.map(([label, value]) => <div key={label} className="min-w-0"><dt className="text-xs text-ink-muted">{label}</dt><dd className="mt-1 break-words font-medium">{value}</dd></div>)}</dl>}
           <div className="mt-6 flex flex-wrap gap-x-5 gap-y-3 border-t border-line pt-5 text-sm">
             <span className="inline-flex items-center gap-2"><Star className="size-4 fill-clay text-clay" /><strong>{ratings?._avg.rating ? ratings._avg.rating.toFixed(1) : "—"}</strong><span className="text-ink-muted">({ratings?._count._all ?? 0})</span></span>
@@ -60,13 +55,19 @@ export default async function ContentDetailPage({ params, searchParams }: { para
       </header>
 
       <div className="mt-8 space-y-6">
-        {(item.summary || item.warningTags.length > 0) && <section className="rounded-3xl border border-line bg-surface p-5 sm:p-7">
+        {item.summary && <section className="rounded-3xl border border-line bg-surface p-5 sm:p-7">
           <p className="eyebrow mb-2">GIỚI THIỆU</p>
-          {item.summary && <><h2 className="mb-3 text-xl font-semibold">Tóm tắt & nhận xét</h2><ExpandableText text={item.summary} /></>}
-          {!!item.warningTags.length && <div className={`${item.summary ? "mt-6 border-t border-line pt-5" : ""} rounded-2xl border border-clay/30 bg-clay/5 p-4`}>
+          <h2 className="mb-3 text-xl font-semibold">Tóm tắt & nhận xét</h2>
+          <ExpandableText text={item.summary} />
+        </section>}
+        {!!item.warningTags.length && <section className="rounded-3xl border border-clay/30 bg-clay/5 p-5 sm:p-7">
             <p className="eyebrow mb-2 !text-clay">LƯU Ý TRƯỚC KHI ĐỌC · LÔI / BOM MÌN</p>
             <div className="flex flex-wrap gap-2">{item.warningTags.map((tag, index) => <span key={`${index}-${tag}`} className="rounded-full bg-surface px-3 py-1 text-sm text-ink">{tag}</span>)}</div>
-          </div>}
+        </section>}
+        {(item.purityTags.length > 0 || item.noteTags.length > 0) && <section className="rounded-3xl border border-line bg-surface p-5 sm:p-7">
+          <p className="eyebrow mb-3">ĐỘ KHIẾT · BẰNG CHỨNG / KK</p>
+          {!!item.purityTags.length && <div className="flex flex-wrap gap-2">{item.purityTags.map((tag) => <span key={tag} style={purityTagStyle(tag)} className="rounded-full px-3 py-1.5 text-sm ring-1 ring-inset">{tag}</span>)}</div>}
+          {!!item.noteTags.length && <ul className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-sm leading-6 text-ink-muted">{item.noteTags.map((tag, index) => <li key={`${index}-${tag}`}>{tag}</li>)}</ul>}
         </section>}
       </div>
       <CommunityPanel contentId={item.id} discussionSort={sort.discussion} reviewSort={sort.reviews} />

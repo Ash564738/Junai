@@ -119,11 +119,15 @@ export async function resolveSheetSyncReview(formData: FormData) {
   }
 
   const data = parseSnapshotContent(snapshot.normalizedData);
+  const contentKey = buildContentKey(snapshot.sheetName, snapshot.sourceRow);
+  const existingSourceContent = decision === "new"
+    ? await prisma.content.findUnique({ where: { contentKey }, select: { id: true } })
+    : null;
   const proposedSourceUrl = snapshotImageUrl(snapshot.imageData);
   let uploadedImage: { url: string; contentHash: string } | null = null;
   if (proposedSourceUrl) {
     try {
-      uploadedImage = await uploadImageFromUrlWithHash(proposedSourceUrl, contentId || snapshot.id);
+      uploadedImage = await uploadImageFromUrlWithHash(proposedSourceUrl, contentId || existingSourceContent?.id || snapshot.id);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : "Image validation or upload failed.";
       await prisma.sheetSyncError.upsert({
@@ -163,10 +167,11 @@ export async function resolveSheetSyncReview(formData: FormData) {
     }
     let resolvedContentId = contentId;
     if (decision === "new") {
-      const created = await tx.content.create({
-        data: {
+      const sourceContent = await tx.content.upsert({
+        where: { contentKey },
+        create: {
           stableKey: buildStableKey(snapshot.sheetName, data.title, data.author),
-          contentKey: buildContentKey(snapshot.sheetName, snapshot.sourceRow),
+          contentKey,
           sheetName: snapshot.sheetName,
           sheetRow: snapshot.sourceRow,
           ...data,
@@ -174,9 +179,17 @@ export async function resolveSheetSyncReview(formData: FormData) {
           imageUrl: uploadedImage?.url ?? null,
           sourceImageUrl: uploadedImage ? proposedSourceUrl : null,
         },
+        update: {
+          stableKey: buildStableKey(snapshot.sheetName, data.title, data.author),
+          sheetName: snapshot.sheetName,
+          sheetRow: snapshot.sourceRow,
+          ...data,
+          rawData: rawSheetData(snapshot.rawData),
+          ...(uploadedImage ? { imageUrl: uploadedImage.url, sourceImageUrl: proposedSourceUrl } : {}),
+        },
         select: { id: true },
       });
-      resolvedContentId = created.id;
+      resolvedContentId = sourceContent.id;
     } else {
       const existing = await tx.content.findUnique({
         where: { id: contentId },
@@ -189,7 +202,7 @@ export async function resolveSheetSyncReview(formData: FormData) {
         where: { id: contentId },
         data: {
           stableKey: buildStableKey(snapshot.sheetName, data.title, data.author),
-          contentKey: buildContentKey(snapshot.sheetName, snapshot.sourceRow),
+          contentKey,
           sheetName: snapshot.sheetName,
           sheetRow: snapshot.sourceRow,
           ...data,

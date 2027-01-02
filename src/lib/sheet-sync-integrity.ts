@@ -77,6 +77,15 @@ export function resolveIdentity(
   };
 }
 
+export function shouldBootstrapNewRow(
+  bootstrapImport: boolean,
+  resolution: IdentityResolution,
+  duplicateInSource: boolean,
+): boolean {
+  return bootstrapImport && !duplicateInSource &&
+    resolution.kind === "review" && resolution.reason === "unrecognized";
+}
+
 export function shouldCommitGeneration(runGeneration: number, latestGeneration: number): boolean {
   return runGeneration >= latestGeneration;
 }

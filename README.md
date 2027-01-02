@@ -28,6 +28,10 @@ npm run db:migrate:deploy
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
+## Google Sheets sync
+
+The Apps Script sync reads sheet values, formulas, and image sources only; it does not write to the spreadsheet. After a clean database reset, deploy the application first, then run `setupJunaiSync()` in Apps Script to start a fresh import. Each sheet bootstraps rows as new content when it has no existing content, while repeated processing of the same sheet row is idempotent and duplicate rows in the source remain available for review. Apps Script sends 25 rows per request, saves its cursor after each completed batch, preserves the last successful cursor after request errors, and observes a 4.5-minute execution budget with a 2-minute reserve before starting another request.
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:

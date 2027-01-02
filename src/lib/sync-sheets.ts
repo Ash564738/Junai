@@ -9,7 +9,7 @@ import {
   type SheetName,
   type ContentType,
 } from "./sheet-mapping";
-import { buildContentKey, normalizeKey } from "./content-key";
+import { buildContentKey, buildStableKey, normalizeKey } from "./content-key";
 import { isCloudinaryImageAvailable, uploadImageFromUrlWithHash } from "./image-uploader";
 import { cleanGenreTags, normalizeGenreKey } from "./genre-cleaner";
 import {
@@ -21,6 +21,7 @@ import {
   formulaRowCoversHeaders,
   isRowSnapshotCurrent,
   resolveIdentity,
+  shouldBootstrapNewRow,
   shouldCommitGeneration,
 } from "./sheet-sync-integrity";
 
@@ -44,6 +45,7 @@ export type SyncBatchResult = {
   nextBatch: number | null;
   processedRows: number;
   savedRows: number;
+  reviewRows: number;
   skippedRows: number;
 };
 
@@ -453,6 +455,7 @@ async function ensureSyncRun(params: {
       where: { spreadsheetId, sheetId },
       _max: { generation: true },
     });
+    const bootstrapImport = (await tx.content.count({ where: { sheetName } })) === 0;
     const run = await tx.sheetSyncRun.create({
       data: {
         id,
@@ -463,6 +466,7 @@ async function ensureSyncRun(params: {
         snapshotFingerprint,
         expectedRows,
         source,
+        bootstrapImport,
       },
     });
     return { mismatch: false as const, run };
@@ -489,8 +493,9 @@ async function syncContentRow(params: {
   syncRunId: string;
   imageOverride?: RowSnapshotInput;
   duplicateInSource: boolean;
+  bootstrapImport: boolean;
 }): Promise<"saved" | "review" | "skipped"> {
-  const { sheetName, mapping, headers, row, fingerprintRow, sheetRow, spreadsheetId, sheetId, syncRunId, imageOverride, duplicateInSource } = params;
+  const { sheetName, mapping, headers, row, fingerprintRow, sheetRow, spreadsheetId, sheetId, syncRunId, imageOverride, duplicateInSource, bootstrapImport } = params;
   const title = getCell(headers, row, mapping.titleCols);
   if (!title) return "skipped";
 
@@ -608,6 +613,69 @@ async function syncContentRow(params: {
     normalizedData,
   });
   const resolution = resolveIdentity(rowFingerprint, metadataFingerprint, candidates, duplicateInSource);
+  if (shouldBootstrapNewRow(bootstrapImport, resolution, duplicateInSource)) {
+    const contentKey = buildContentKey(sheetName, sheetRow);
+    const content = await prisma.content.upsert({
+      where: { contentKey },
+      create: {
+        stableKey: buildStableKey(sheetName, title, author),
+        contentKey,
+        sheetName,
+        sheetRow,
+        ...contentFields,
+        rawData,
+        imageUrl: null,
+        sourceImageUrl: null,
+      },
+      update: {
+        stableKey: buildStableKey(sheetName, title, author),
+        sheetName,
+        sheetRow,
+        ...contentFields,
+        rawData,
+      },
+      select: { id: true },
+    });
+    let uploadedImage: { url: string; contentHash: string } | null = null;
+    let imageError: string | null = null;
+    if (sourceImageUrl) {
+      try {
+        uploadedImage = await uploadImageFromUrlWithHash(sourceImageUrl, content.id);
+        if (!uploadedImage) imageError = "Image storage is not configured; no cover was stored.";
+      } catch (error) {
+        imageError = error instanceof Error ? error.message : "Image validation or upload failed.";
+      }
+    }
+    if (uploadedImage) {
+      imageFingerprint = uploadedImage.contentHash;
+      await prisma.content.update({
+        where: { id: content.id },
+        data: { imageUrl: uploadedImage.url, sourceImageUrl },
+      });
+    } else if (imageError) {
+      await recordSyncError(syncRunId, sheetRow, "image_unresolved", imageError, { sourceImageUrl });
+    }
+    await prisma.sheetRowSnapshot.update({
+      where: { id: snapshot.id },
+      data: {
+        contentId: content.id,
+        status: "matched",
+        imageFingerprint,
+        imageData: {
+          rawValue: rawImageValue,
+          formula: imageFormula,
+          sourceUrl: sourceImageUrl,
+          detected: imageOverride?.imageDetected ?? Boolean(rawImageValue),
+          resolved: Boolean(sourceImageUrl && (!imageOverride || overrideIsCurrent)),
+          overrideFingerprint: imageOverride?.rowFingerprint ?? null,
+          validatedImageUrl: uploadedImage?.url ?? null,
+          contentHash: uploadedImage?.contentHash ?? null,
+          error: imageError,
+        },
+      },
+    });
+    return "saved";
+  }
   if (resolution.kind === "review") {
     const identityKey = buildReviewIdentityKey(rowFingerprint, sheetRow, duplicateInSource);
     const priorReview = await prisma.sheetSyncReview.findUnique({
@@ -954,6 +1022,7 @@ export async function syncSheetBatch(
       nextBatch: null,
       processedRows: 0,
       savedRows: 0,
+      reviewRows: 0,
       skippedRows: 0,
     };
   }
@@ -1001,7 +1070,7 @@ export async function syncSheetBatch(
     return {
       ok: true, syncRunId, sheetName, headerRowNumber, dataStartRowNumber, batchStart, batchSize,
       totalRows: dataRows.length, done: true, nextBatch: null,
-      processedRows: 0, savedRows: 0, skippedRows: 0,
+      processedRows: 0, savedRows: 0, reviewRows: 0, skippedRows: 0,
     };
   }
   const totalRows = dataRows.length;
@@ -1060,6 +1129,7 @@ export async function syncSheetBatch(
       syncRunId,
       imageOverride,
       duplicateInSource: (duplicateKeys.get(metadataKeys[batchStart + i]) ?? 0) > 1,
+      bootstrapImport: syncRun.bootstrapImport,
     });
     if (result === "saved") savedRows += 1;
     else if (result === "review") reviewRows += 1;
@@ -1109,6 +1179,7 @@ export async function syncSheetBatch(
     nextBatch,
     processedRows,
     savedRows,
+    reviewRows,
     skippedRows,
   };
 }

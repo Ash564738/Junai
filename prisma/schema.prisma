@@ -11,7 +11,7 @@ datasource db {
 model Content {
   id            String  @id @default(cuid())
   stableKey     String
-  contentKey    String
+  contentKey    String  @unique
   sheetRecordId String? @unique
 
   sheetName String
@@ -222,6 +222,7 @@ model SheetSyncRun {
   reviewRows          Int                @default(0)
   errorMessage        String?            @db.Text
   source              String             @default("apps-script")
+  bootstrapImport     Boolean            @default(false)
   startedAt           DateTime           @default(now())
   completedAt         DateTime?
   snapshots           SheetRowSnapshot[]

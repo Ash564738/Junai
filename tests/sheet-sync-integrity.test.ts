@@ -9,8 +9,10 @@ import {
   isRowSnapshotCurrent,
   preserveLastKnownGoodImage,
   resolveIdentity,
+  shouldBootstrapNewRow,
   shouldCommitGeneration,
 } from "../src/lib/sheet-sync-integrity";
+import { buildContentKey } from "../src/lib/content-key";
 import { isSupportedImageBuffer } from "../src/lib/image-uploader";
 
 const metadataA = buildMetadataFingerprint({ title: "Story A", author: "Writer A", genres: ["drama"] });
@@ -57,6 +59,13 @@ test("duplicate source rows are never auto-merged", () => {
   ], true), { kind: "review", reason: "duplicate-source-row" });
 });
 
+test("a fresh empty-sheet import creates unknown rows but leaves duplicate or ambiguous rows for review", () => {
+  assert.equal(shouldBootstrapNewRow(true, { kind: "review", reason: "unrecognized" }, false), true);
+  assert.equal(shouldBootstrapNewRow(true, { kind: "review", reason: "duplicate-source-row" }, true), false);
+  assert.equal(shouldBootstrapNewRow(true, { kind: "review", reason: "ambiguous-match" }, false), false);
+  assert.equal(shouldBootstrapNewRow(false, { kind: "review", reason: "unrecognized" }, false), false);
+});
+
 test("an unvalidated image keeps the last-known-good cover", () => {
   assert.equal(preserveLastKnownGoodImage("https://cdn/current.jpg", null), "https://cdn/current.jpg");
 });
@@ -98,6 +107,11 @@ test("repeated exact snapshots resolve to the same Content without creating a ne
   });
 });
 
+test("the same source sheet row always receives one content key", () => {
+  assert.equal(buildContentKey("Truyện chữ", 42), buildContentKey("Truyện chữ", 42));
+  assert.notEqual(buildContentKey("Truyện chữ", 42), buildContentKey("Truyện chữ", 43));
+});
+
 test("repeated ambiguous rows reuse a review identity without treating row position as durable identity", () => {
   assert.equal(buildReviewIdentityKey(rowA, 12, false), buildReviewIdentityKey(rowA, 87, false));
   assert.notEqual(buildReviewIdentityKey(rowA, 12, true), buildReviewIdentityKey(rowA, 87, true));
@@ -110,13 +124,22 @@ test("Apps Script contains no spreadsheet write operations and row images are sc
   assert.match(script, /function configureJunaiSync\(productionOrigin, cronSecret\)/);
   assert.match(script, /sourceRow:\s*firstRow\s*\+\s*index/);
   assert.match(script, /rowFingerprint:\s*buildJunaiRowFingerprint_/);
+  assert.match(script, /JUNAI_BATCH_SIZE\s*=\s*25/);
   assert.match(script, /JUNAI_MAX_BATCHES_PER_EXECUTION\s*=\s*3/);
+  assert.match(script, /JUNAI_EXECUTION_BUDGET_MS\s*=\s*270000/);
+  assert.match(script, /JUNAI_BATCH_RESERVE_MS\s*=\s*120000/);
   assert.match(script, /batchesRun\s*<\s*JUNAI_MAX_BATCHES_PER_EXECUTION/);
+  assert.match(script, /execution\.budget-stop/);
+  assert.match(script, /cursorPreserved:\s*Boolean\(cursor\)/);
+  assert.match(script, /reviewRows:\s*result\.reviewRows/);
+  const syncSheets = readFileSync(new URL("../src/lib/sync-sheets.ts", import.meta.url), "utf8");
+  assert.match(syncSheets, /reviewRows:\s*number/);
+  assert.match(syncSheets, /processedRows,\s*savedRows,\s*reviewRows,\s*skippedRows/);
   assert.match(script, /function logJunai_/);
   assert.match(script, /logJunai_\("batch\.start"/);
   assert.match(script, /logJunai_\("batch\.complete"/);
   const hourlyHandler = script.match(/function hourlyJunaiSync\(\)\s*\{([^}]*)\}/)?.[1] ?? "";
   assert.match(hourlyHandler, /continueJunaiSync\(\)/);
   assert.doesNotMatch(hourlyHandler, /deleteProperty/);
-  assert.match(readFileSync(new URL("../src/lib/sync-sheets.ts", import.meta.url), "utf8"), /spreadsheets\.readonly/);
+  assert.match(syncSheets, /spreadsheets\.readonly/);
 });
