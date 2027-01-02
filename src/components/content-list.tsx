@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ChevronDown } from "lucide-react";
 import { purityTagStyle, statusClass } from "@/lib/tag-colors";
 import { normalizeGenreKey } from "@/lib/genre-cleaner";
+import { ContentCover } from "@/components/content-cover";
 
 type Content = {
   id: string;
@@ -103,9 +104,9 @@ function FilterBar(props: {
   showType: boolean; onReset: () => void;
 }) {
   const controls = <>
-    {props.showType && <select aria-label="Loại nội dung" value={props.type} onChange={(event) => props.setType(event.target.value)} className="field min-w-0"><option value="">Tất cả loại</option>{TYPE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select>}
-    <select aria-label="Tình trạng" value={props.status} onChange={(event) => props.setStatus(event.target.value)} className="field min-w-0"><option value="">Mọi tình trạng</option>{props.options.statuses.map((option) => <option key={option.value} value={option.label}>{option.label}</option>)}</select>
-    <select aria-label="Sắp xếp" value={props.sort} onChange={(event) => props.setSort(event.target.value)} className="field min-w-0"><option value="updated">Mới cập nhật</option><option value="popular">Phổ biến</option><option value="az">A → Z</option><option value="za">Z → A</option><option value="author">Theo tác giả</option></select>
+    {props.showType && <FilterSelect label="Loại nội dung" value={props.type} onChange={props.setType}><option value="">Tất cả loại</option>{TYPE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</FilterSelect>}
+    <FilterSelect label="Tình trạng" value={props.status} onChange={props.setStatus}><option value="">Mọi tình trạng</option>{props.options.statuses.map((option) => <option key={option.value} value={option.label}>{option.label}</option>)}</FilterSelect>
+    <FilterSelect label="Sắp xếp" value={props.sort} onChange={props.setSort}><option value="updated">Mới cập nhật</option><option value="popular">Phổ biến</option><option value="az">A → Z</option><option value="za">Z → A</option><option value="author">Theo tác giả</option></FilterSelect>
     <FilterPopover label="Độ khiết" selected={props.purity} options={props.options.purity} onChange={props.setPurity} />
     <FilterPopover label="Thể loại" selected={props.genres} options={props.options.genres} onChange={props.setGenres} />
     <FilterPopover label="Tác giả" selected={props.authors} options={props.options.authors} onChange={props.setAuthors} />
@@ -117,6 +118,21 @@ function FilterBar(props: {
       <div className="hidden sm:contents">{controls}<button type="button" onClick={props.onReset} className="button-secondary justify-center">Xóa bộ lọc</button></div>
     </div>
   </div>;
+}
+
+function FilterSelect({ label, value, onChange, children }: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  children: ReactNode;
+}) {
+  return <label className="relative block min-w-0">
+    <span className="sr-only">{label}</span>
+    <select aria-label={label} value={value} onChange={(event) => onChange(event.target.value)} className="field appearance-none pr-9">
+      {children}
+    </select>
+    <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 text-ink-muted" />
+  </label>;
 }
 
 function FilterPopover({ label, selected, options, onChange }: {
@@ -141,17 +157,11 @@ function ContentGrid({ items }: { items: Content[] }) {
 
 function ContentCard({ item }: { item: Content }) {
   return <Link href={`/contents/${item.id}`} className="group overflow-hidden rounded-2xl border border-line bg-surface p-3 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md sm:p-4">
-    <Cover src={item.imageUrl} title={item.title} />
+    <ContentCover src={item.imageUrl} alt={item.title} className="mb-4 aspect-[2/3] rounded-xl" imageClassName="transition-transform duration-200 group-hover:scale-[1.02]" />
     <div className="mb-3 flex flex-wrap gap-2"><span className="rounded-full bg-paper px-2.5 py-1 text-xs text-ink-muted">{CONTENT_TYPE_LABELS[item.type] ?? item.type}</span>{item.status && <span className={`rounded-full px-2.5 py-1 text-xs ring-1 ring-inset ${statusClass(item.status)}`}>{item.status}</span>}</div>
     <h2 className="mb-2 line-clamp-2 text-sm font-semibold leading-snug text-ink">{item.title}</h2>
     {item.author && <p className="mb-3 line-clamp-1 text-xs text-ink-muted">Tác giả: {item.author}</p>}
     {!!item.purityTags.length && <div className="mb-3 flex flex-wrap gap-1.5">{item.purityTags.slice(0, 3).map((tag) => <span key={tag} style={purityTagStyle(tag)} className="rounded-full px-2 py-1 text-[11px] ring-1 ring-inset">{tag}</span>)}</div>}
     {!!item.genres.length && <div className="flex flex-wrap gap-1.5">{item.genres.slice(0, 3).map((genre) => <span key={genre} className="rounded-full border border-line px-2 py-1 text-[11px] text-ink-muted">{genre}</span>)}</div>}
   </Link>;
-}
-
-function Cover({ src, title }: { src: string | null; title: string }) {
-  const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [src]);
-  return <div className="mb-4 aspect-[2/3] overflow-hidden rounded-xl bg-paper">{src && !failed ? <img src={src} alt={title} loading="lazy" onError={() => setFailed(true)} className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]" /> : <div className="flex h-full flex-col items-center justify-center gap-2 text-moss"><span className="grid size-10 place-items-center rounded-full bg-moss/10 font-semibold">J</span><span className="text-xs">Bìa đang cập nhật</span></div>}</div>;
 }

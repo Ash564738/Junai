@@ -1,7 +1,7 @@
 /**
  * Junai read-only Google Sheets sync.
  * Reads sheet cells and formulas only. Never edits, inserts, protects, or clears sheet data.
- * Run configureJunaiSync(productionOrigin, cronSecret) once, then setupJunaiSync() once.
+ * Run configureJunaiSyncFromPrompt() once, then setupJunaiSync() once.
  */
 const JUNAI_SHEETS = [
   "Truyện chữ", "Manga", "Manhwa", "Manhua", "Truyện tranh BL",
@@ -24,6 +24,26 @@ function configureJunaiSync(productionOrigin, cronSecret) {
     [JUNAI_ORIGIN_KEY]: origin,
     [JUNAI_SECRET_KEY]: secret,
   });
+}
+
+function configureJunaiSyncFromPrompt() {
+  const ui = SpreadsheetApp.getUi();
+  const originPrompt = ui.prompt(
+    "Junai Sheets sync",
+    "Enter the deployed HTTPS origin (for example, https://junai-eight.vercel.app).",
+    ui.ButtonSet.OK_CANCEL,
+  );
+  if (originPrompt.getSelectedButton() !== ui.Button.OK) return;
+
+  const secretPrompt = ui.prompt(
+    "Junai Sheets sync",
+    "Enter the Vercel CRON_SECRET. It will be stored in Script Properties, not in this source file.",
+    ui.ButtonSet.OK_CANCEL,
+  );
+  if (secretPrompt.getSelectedButton() !== ui.Button.OK) return;
+
+  configureJunaiSync(originPrompt.getResponseText(), secretPrompt.getResponseText());
+  ui.alert("Junai sync configuration saved.");
 }
 
 function setupJunaiSync() {
@@ -132,7 +152,7 @@ function syncOneSheetBatch_(sheet, batchStart) {
 }
 
 function findImageColumn_(headers) {
-  const candidates = ["anh bia", "anh truyen", "anh", "cover", "image"];
+  const candidates = ["anh bia", "anh truyen", "cover"];
   const normalized = headers.map(normalizeJunaiHeader_);
   for (const candidate of candidates) {
     const index = normalized.indexOf(normalizeJunaiHeader_(candidate));

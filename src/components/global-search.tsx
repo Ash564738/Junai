@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { Search, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { ContentCover } from "@/components/content-cover";
 
 type Result = { id: string; title: string; author: string | null; type: string; imageUrl: string | null };
 const HISTORY_KEY = "junai-search-history-v1";
@@ -55,7 +56,7 @@ export function GlobalSearch() {
         {busy && <p className="px-3 py-2 text-sm text-ink-muted">Đang tìm…</p>}
         {!busy && !items.length && <p className="px-3 py-3 text-sm text-ink-muted">Không có gợi ý phù hợp.</p>}
         {items.map((item) => <Link onClick={() => { remember(query); setOpen(false); }} key={item.id} href={`/contents/${item.id}`} className="flex items-center gap-3 rounded-xl p-2 hover:bg-paper">
-          <div className="grid size-10 shrink-0 place-items-center overflow-hidden rounded-lg bg-paper text-xs text-ink-muted">{item.imageUrl ? <img src={item.imageUrl} alt="" className="h-full w-full object-cover" /> : "J"}</div>
+          <ContentCover src={item.imageUrl} className="size-10 shrink-0 rounded-lg" />
           <span className="min-w-0"><span className="block truncate text-sm font-medium text-ink">{item.title}</span><span className="block truncate text-xs text-ink-muted">{item.author || item.type}</span></span>
         </Link>)}
         <Link href={`/tim-kiem?q=${encodeURIComponent(query)}`} onClick={() => { remember(query); setOpen(false); }} className="mt-1 block rounded-xl px-3 py-2 text-sm font-semibold text-moss hover:bg-paper">Xem tất cả kết quả →</Link>

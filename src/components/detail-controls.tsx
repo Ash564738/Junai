@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Share2 } from "lucide-react";
+import { ContentCover } from "@/components/content-cover";
 
 export function ShareButton({ title }: { title: string }) {
   const [copied, setCopied] = useState(false);
@@ -15,8 +16,7 @@ export function ShareButton({ title }: { title: string }) {
 }
 
 export function CoverImage({ src, title }: { src: string | null; title: string }) {
-  const [failed, setFailed] = useState(false);
-  return <div className="relative aspect-[2/3] overflow-hidden rounded-2xl bg-paper">{src && !failed ? <img src={src} alt={`Bìa ${title}`} onError={() => setFailed(true)} className="h-full w-full object-cover" /> : <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center text-moss"><span className="grid size-12 place-items-center rounded-full bg-moss/10 text-xl font-semibold">J</span><span className="text-sm font-medium">Bìa đang cập nhật</span></div>}</div>;
+  return <ContentCover src={src} alt={`Bìa ${title}`} className="aspect-[2/3] rounded-2xl" loading="eager" />;
 }
 
 export function ExpandableText({ text }: { text: string }) {

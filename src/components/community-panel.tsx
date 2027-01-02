@@ -6,6 +6,7 @@ import { CommentActions, CommentComposer, ReadingStatusEditor, ReportReviewButto
 export async function CommunityPanel({ contentId, discussionSort = "newest", reviewSort = "newest" }: { contentId: string; discussionSort?: string; reviewSort?: string }) {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
+  try {
   const [reviews, ownReview, readingStatus, stats, distribution, messages] = await Promise.all([
     prisma.review.findMany({ where: { contentId, isHidden: false }, orderBy: { updatedAt: reviewSort === "oldest" ? "asc" : "desc" }, take: 8 }),
     user ? prisma.review.findUnique({ where: { contentId_userId: { contentId, userId: user.id } } }) : Promise.resolve(null),
@@ -64,6 +65,10 @@ export async function CommunityPanel({ contentId, discussionSort = "newest", rev
       </article>)}</div> : <p className="rounded-xl bg-paper p-4 text-sm text-ink-muted">Chưa có cuộc trò chuyện nào.</p>}
     </section>
   </section>;
+  } catch (error) {
+    console.error(`[community-panel][${contentId}] query failed`, error);
+    return <section className="editorial-section mt-8 rounded-2xl bg-paper p-5"><p className="eyebrow mb-2">CỘNG ĐỒNG</p><h2 className="font-semibold">Phần đánh giá và thảo luận đang bận</h2><p className="mt-1 text-sm text-ink-muted">Thông tin tác phẩm vẫn hiển thị. Hãy tải lại sau để xem hoạt động cộng đồng.</p></section>;
+  }
 }
 
 function Avatar({ src, name, small = false }: { src?: string | null; name: string; small?: boolean }) {

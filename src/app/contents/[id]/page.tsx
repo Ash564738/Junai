@@ -6,6 +6,7 @@ import { CONTENT_TYPE_LABELS, badgeClass } from "@/components/content-browser";
 import { purityTagStyle, statusClass } from "@/lib/tag-colors";
 import { CommunityPanel } from "@/components/community-panel";
 import { CoverImage, ExpandableText, ShareButton } from "@/components/detail-controls";
+import { ContentCover } from "@/components/content-cover";
 
 export const dynamic = "force-dynamic";
 
@@ -15,9 +16,9 @@ export default async function ContentDetailPage({ params, searchParams }: { para
   const item = await prisma.content.findUnique({ where: { id } });
   if (!item) notFound();
   const [ratings, readers, related] = await Promise.all([
-    prisma.review.aggregate({ where: { contentId: id }, _avg: { rating: true }, _count: { _all: true } }),
-    prisma.readingStatus.count({ where: { contentId: id } }),
-    prisma.content.findMany({ where: { id: { not: id }, ...(item.genres.length ? { genres: { hasSome: item.genres.slice(0, 5) } } : { type: item.type }) }, orderBy: { updatedAt: "desc" }, take: 8, select: { id: true, title: true, author: true, imageUrl: true } }),
+    prisma.review.aggregate({ where: { contentId: id, isHidden: false }, _avg: { rating: true }, _count: { _all: true } }).catch((error) => { console.error("[content-detail] rating summary failed", error); return null; }),
+    prisma.readingStatus.count({ where: { contentId: id } }).catch((error) => { console.error("[content-detail] reader count failed", error); return 0; }),
+    prisma.content.findMany({ where: { id: { not: id }, ...(item.genres.length ? { genres: { hasSome: item.genres.slice(0, 5) } } : { type: item.type }) }, orderBy: { updatedAt: "desc" }, take: 8, select: { id: true, title: true, author: true, imageUrl: true } }).catch((error) => { console.error("[content-detail] related content failed", error); return []; }),
   ]);
   const access = validHttpUrl(item.whereToAccess);
   const details = [
@@ -35,7 +36,7 @@ export default async function ContentDetailPage({ params, searchParams }: { para
           <h1 className="max-w-3xl text-3xl font-semibold leading-tight tracking-tight sm:text-4xl">{item.title}</h1>
           <p className="mt-3 text-sm text-ink-muted">{item.author ? <>Tác giả <span className="font-medium text-ink">{item.author}</span></> : "Tác giả chưa cập nhật"}</p>
           <div className="mt-6 flex flex-wrap gap-x-5 gap-y-3 border-y border-line py-4 text-sm">
-            <a href="#ratings" className="inline-flex items-center gap-2"><Star className="size-4 fill-clay text-clay" /><strong>{ratings._avg.rating ? ratings._avg.rating.toFixed(1) : "—"}</strong><span className="text-ink-muted">({ratings._count._all})</span></a>
+            <a href="#ratings" className="inline-flex items-center gap-2"><Star className="size-4 fill-clay text-clay" /><strong>{ratings?._avg.rating ? ratings._avg.rating.toFixed(1) : "—"}</strong><span className="text-ink-muted">({ratings?._count._all ?? 0})</span></a>
             <a href="#reading" className="inline-flex items-center gap-2"><Bookmark className="size-4 text-moss" /><strong>{readers.toLocaleString("vi-VN")}</strong><span className="text-ink-muted">đã lưu</span></a>
             <a href="#discussion" className="inline-flex items-center gap-2"><MessageCircle className="size-4 text-moss" /><span className="text-ink-muted">Thảo luận</span></a>
           </div>
@@ -60,7 +61,7 @@ export default async function ContentDetailPage({ params, searchParams }: { para
           <div className="rounded-2xl bg-paper p-5"><p className="text-sm font-semibold">Đọc cùng cộng đồng</p><p className="mt-1 text-sm leading-6 text-ink-muted">Lưu truyện, theo dõi tiến độ và để lại cảm nhận của bạn.</p><a href="#reading" className="mt-4 inline-flex text-sm font-semibold text-moss">Mở kệ sách →</a></div>
         </aside>
       </div>
-      <div id="related" className="scroll-mt-24">{related.length > 0 && <section className="editorial-section"><p className="eyebrow mb-1">CÙNG GU ĐỌC</p><h2 className="mb-4 text-xl font-semibold">Có thể bạn sẽ thích</h2><div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{related.map((entry) => <Link key={entry.id} href={`/contents/${entry.id}`} className="group flex gap-3 rounded-xl border border-line bg-surface p-3 transition-colors hover:bg-paper"><div className="h-20 w-14 shrink-0 overflow-hidden rounded-md bg-paper">{entry.imageUrl && <img src={entry.imageUrl} alt="" className="h-full w-full object-cover" />}</div><div className="min-w-0 self-center"><h3 className="line-clamp-3 text-sm font-semibold group-hover:text-moss">{entry.title}</h3><p className="mt-1 truncate text-xs text-ink-muted">{entry.author || "Chưa cập nhật"}</p></div></Link>)}</div></section>}</div>
+      <div id="related" className="scroll-mt-24">{related.length > 0 && <section className="editorial-section"><p className="eyebrow mb-1">CÙNG GU ĐỌC</p><h2 className="mb-4 text-xl font-semibold">Có thể bạn sẽ thích</h2><div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{related.map((entry) => <Link key={entry.id} href={`/contents/${entry.id}`} className="group flex gap-3 rounded-xl border border-line bg-surface p-3 transition-colors hover:bg-paper"><ContentCover src={entry.imageUrl} className="h-20 w-14 shrink-0 rounded-md" /><div className="min-w-0 self-center"><h3 className="line-clamp-3 text-sm font-semibold group-hover:text-moss">{entry.title}</h3><p className="mt-1 truncate text-xs text-ink-muted">{entry.author || "Chưa cập nhật"}</p></div></Link>)}</div></section>}</div>
       <CommunityPanel contentId={item.id} discussionSort={sort.discussion} reviewSort={sort.reviews} />
     </article>
   </div>;

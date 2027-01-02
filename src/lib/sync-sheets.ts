@@ -265,20 +265,21 @@ function isExpiringGoogleImageUrl(value: string | null): boolean {
 function resolveFinalImageUrl(params: {
   existingImageUrl?: string | null;
   existingSourceImageUrl?: string | null;
+  existingImageIsAvailable: boolean;
   sourceImageUrl: string | null;
   uploadedImageUrl?: string | null;
 }): string | null {
-  const { existingImageUrl, existingSourceImageUrl, sourceImageUrl, uploadedImageUrl } = params;
+  const { existingImageUrl, existingSourceImageUrl, existingImageIsAvailable, sourceImageUrl, uploadedImageUrl } = params;
 
   if (!sourceImageUrl) {
-    return existingImageUrl ?? null;
+    return null;
   }
 
   if (existingSourceImageUrl === sourceImageUrl) {
-    return uploadedImageUrl ?? existingImageUrl ?? sourceImageUrl;
+    return uploadedImageUrl ?? (existingImageIsAvailable ? existingImageUrl : null) ?? sourceImageUrl;
   }
 
-  return uploadedImageUrl ?? existingImageUrl ?? sourceImageUrl;
+  return uploadedImageUrl ?? sourceImageUrl;
 }
 
 async function syncContentRow(params: {
@@ -302,7 +303,12 @@ async function syncContentRow(params: {
   const author = specialData.author || null;
   const stableKey = buildStableKey(sheetName, title, author);
   const sourceImageUrl = normalizeImageSource(sourceImageUrlOverride ?? getCell(headers, row, mapping.imageCols));
-  const rawData = Object.fromEntries(headers.map((header, index) => [cleanText(header) || `column_${index + 1}`, row[index] ?? null]));
+  const imageHeaders = new Set(mapping.imageCols.map(normalizeGenreKey));
+  const rawData = Object.fromEntries(headers.flatMap((header, index) =>
+    imageHeaders.has(normalizeGenreKey(header))
+      ? []
+      : [[cleanText(header) || `column_${index + 1}`, row[index] ?? null]],
+  ));
 
   const select = { id: true, sheetRecordId: true, stableKey: true, title: true, author: true, imageUrl: true, sourceImageUrl: true } as const;
   let existing = sheetRecordId
@@ -342,6 +348,7 @@ async function syncContentRow(params: {
   const imageUrl = resolveFinalImageUrl({
     existingImageUrl: existing?.imageUrl,
     existingSourceImageUrl: existing?.sourceImageUrl,
+    existingImageIsAvailable: currentImageIsAvailable,
     sourceImageUrl,
     uploadedImageUrl,
   });
@@ -355,7 +362,7 @@ async function syncContentRow(params: {
     type: mapping.type as ContentType,
     title,
     imageUrl,
-    sourceImageUrl: sourceImageUrl ?? existing?.sourceImageUrl ?? null,
+    sourceImageUrl,
     purityTags: parseMultiValue(getCell(headers, row, COMMON_COLS.purityTags)),
     status: normalizeStatus(getCell(headers, row, COMMON_COLS.status)),
     noteTags: parseMultiValue(getCell(headers, row, COMMON_COLS.noteTags)),

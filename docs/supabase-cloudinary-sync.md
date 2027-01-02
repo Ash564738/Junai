@@ -19,9 +19,18 @@ Cloudinary Free currently includes 25 monthly credits shared by storage, image b
 
 `Code.gs` only reads ranges/formulas and calls Junai's API. It does not write to Sheet cells. Its cursor and secret are saved in Apps Script Properties, not in the spreadsheet.
 
+Do not run `setupJunaiSync()` while the Sheet still contains the old covers: setup immediately starts a full sync and creates recurring triggers, which can restore those images. To clear Junai's stored image references first, point the local `.env` `DATABASE_URL` at the intended database and run:
+
+```powershell
+npm run db:clear-content-images
+npm run db:clear-content-images -- --apply
+```
+
+The first command is a dry run. The second clears `imageUrl`, `sourceImageUrl`, and image-named columns in `rawData` without deleting content, community records, or Cloudinary assets. It preserves each content row's `updatedAt`. Before syncing again, remove or replace old image cells in the Sheet; the sync imports covers from those cells.
+
 1. Replace the old bound Apps Script source with `Code.gs`.
-2. In the Apps Script editor, run `configureJunaiSync("https://your-app.vercel.app", "your-cron-secret")` once.
-3. Run `setupJunaiSync()` once and approve the requested read/network permissions.
+2. In the Apps Script editor, run `configureJunaiSyncFromPrompt()` once and enter the deployed origin and `CRON_SECRET`. The secret is saved in Script Properties and is not written into the source file.
+3. After confirming the Sheet image cells contain only the new images (or are blank), run `setupJunaiSync()` once and approve the requested read/network permissions.
 
 Edit/change triggers sync batches; a five-minute continuation and hourly reconciliation catch missed edits. Sort complete rows so a cover cell remains with its title.
 
