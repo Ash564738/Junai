@@ -1,28 +1,30 @@
 import Link from "next/link";
+import type { User } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
 import prisma from "@/lib/prisma";
-import { CommentActions, CommentComposer, ReadingStatusEditor, ReportReviewButton, StarRatingForm } from "@/components/community-controls";
+import { CommentActions, CommentComposer, DiscussionSortSelect, ReadingStatusEditor, ReportReviewButton, StarRatingForm } from "@/components/community-controls";
 
 export async function CommunityPanel({ contentId, discussionSort = "newest", reviewSort = "newest" }: { contentId: string; discussionSort?: string; reviewSort?: string }) {
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
+  let user: User | null = null;
+  let authFailed = false;
   try {
-  const [reviews, ownReview, readingStatus, stats, distribution, messages] = await Promise.all([
-    prisma.review.findMany({ where: { contentId, isHidden: false }, orderBy: { updatedAt: reviewSort === "oldest" ? "asc" : "desc" }, take: 8 }),
-    user ? prisma.review.findUnique({ where: { contentId_userId: { contentId, userId: user.id } } }) : Promise.resolve(null),
-    user ? prisma.readingStatus.findUnique({ where: { contentId_userId: { contentId, userId: user.id } } }) : Promise.resolve(null),
-    prisma.review.aggregate({ where: { contentId, isHidden: false }, _avg: { rating: true }, _count: { _all: true } }),
-    prisma.review.groupBy({ by: ["rating"], where: { contentId, isHidden: false }, _count: { _all: true } }),
-    prisma.message.findMany({ where: { contentId, parentId: null, isHidden: false }, orderBy: discussionSort === "popular" ? [{ likes: { _count: "desc" } }, { createdAt: "desc" }] : [{ createdAt: discussionSort === "oldest" ? "asc" : "desc" }], take: 30, include: {
-      _count: { select: { likes: true } },
-      likes: user ? { where: { userId: user.id }, select: { id: true } } : { where: { userId: "" }, select: { id: true } },
-      replies: { where: { isHidden: false }, orderBy: { createdAt: "asc" }, take: 8, include: { _count: { select: { likes: true } }, likes: user ? { where: { userId: user.id }, select: { id: true } } : { where: { userId: "" }, select: { id: true } } } },
-    } }),
-  ]);
-  const profileIds = [...new Set([...reviews.map((item) => item.userId), ...messages.flatMap((item) => [item.userId, ...item.replies.map((reply) => reply.userId)])])];
-  const profiles = await prisma.profile.findMany({ where: { userId: { in: profileIds } }, select: { userId: true, username: true, displayName: true, avatarUrl: true, isPublic: true } });
-  const byUser = new Map(profiles.map((profile) => [profile.userId, profile]));
-  const reviewRows = distribution.reduce((sum, row) => sum + row._count._all, 0);
+    const supabase = await createClient();
+    const response = await supabase.auth.getUser();
+    user = response.data.user;
+  } catch (error) {
+    console.error(`[community-panel][${contentId}] auth lookup failed`, error);
+    authFailed = true;
+  }
+  if (authFailed) return <CommunityUnavailable />;
+
+  let data: Awaited<ReturnType<typeof loadCommunityData>> | null = null;
+  try {
+    data = await loadCommunityData(contentId, user?.id ?? null, discussionSort, reviewSort);
+  } catch (error) {
+    console.error(`[community-panel][${contentId}] query failed`, error);
+  }
+  if (!data) return <CommunityUnavailable />;
+  const { reviews, ownReview, readingStatus, stats, distribution, messages, byUser, reviewRows } = data;
 
   return <section className="mt-12" aria-label="Đánh giá và cộng đồng">
     <nav className="sticky top-[7.2rem] z-10 mb-6 flex gap-1 overflow-x-auto rounded-xl border border-line bg-surface/95 p-1.5 backdrop-blur sm:top-[4.5rem]" aria-label="Đi tới phần nội dung">
@@ -51,7 +53,7 @@ export async function CommunityPanel({ contentId, discussionSort = "newest", rev
     </section>
 
     <section id="discussion" className="editorial-section scroll-mt-28">
-      <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><div><p className="eyebrow mb-1">CỘNG ĐỒNG JUNAI</p><h2 className="text-xl font-semibold">Thảo luận</h2></div><div className="flex items-center gap-3"><span className="text-sm text-ink-muted">{messages.length} gần đây</span><select aria-label="Sắp xếp thảo luận" defaultValue={discussionSort} onChange={(event) => { window.location.href = `/contents/${contentId}?discussion=${event.target.value}#discussion`; }} className="field min-h-9 w-auto py-1.5 text-xs"><option value="newest">Mới nhất</option><option value="oldest">Cũ nhất</option><option value="popular">Nhiều lượt thích</option></select></div></div>
+      <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><div><p className="eyebrow mb-1">CỘNG ĐỒNG JUNAI</p><h2 className="text-xl font-semibold">Thảo luận</h2></div><div className="flex items-center gap-3"><span className="text-sm text-ink-muted">{messages.length} gần đây</span><DiscussionSortSelect contentId={contentId} value={discussionSort} /></div></div>
       {user ? <div className="mb-7"><CommentComposer contentId={contentId} /></div> : <p className="mb-6 rounded-xl bg-paper p-4 text-sm text-ink-muted"><Link href="/dang-nhap" className="font-semibold text-moss underline underline-offset-4">Đăng nhập</Link> để tham gia trò chuyện.</p>}
       {messages.length ? <div className="space-y-6">{messages.map((comment) => <article key={comment.id} className="flex gap-3">
         <Avatar src={byUser.get(comment.userId)?.avatarUrl} name={byUser.get(comment.userId)?.displayName ?? "Bạn đọc"} />
@@ -65,10 +67,30 @@ export async function CommunityPanel({ contentId, discussionSort = "newest", rev
       </article>)}</div> : <p className="rounded-xl bg-paper p-4 text-sm text-ink-muted">Chưa có cuộc trò chuyện nào.</p>}
     </section>
   </section>;
-  } catch (error) {
-    console.error(`[community-panel][${contentId}] query failed`, error);
-    return <section className="editorial-section mt-8 rounded-2xl bg-paper p-5"><p className="eyebrow mb-2">CỘNG ĐỒNG</p><h2 className="font-semibold">Phần đánh giá và thảo luận đang bận</h2><p className="mt-1 text-sm text-ink-muted">Thông tin tác phẩm vẫn hiển thị. Hãy tải lại sau để xem hoạt động cộng đồng.</p></section>;
-  }
+}
+
+async function loadCommunityData(contentId: string, userId: string | null, discussionSort: string, reviewSort: string) {
+  const [reviews, ownReview, readingStatus, stats, distribution, messages] = await Promise.all([
+    prisma.review.findMany({ where: { contentId, isHidden: false }, orderBy: { updatedAt: reviewSort === "oldest" ? "asc" : "desc" }, take: 8 }),
+    userId ? prisma.review.findUnique({ where: { contentId_userId: { contentId, userId } } }) : Promise.resolve(null),
+    userId ? prisma.readingStatus.findUnique({ where: { contentId_userId: { contentId, userId } } }) : Promise.resolve(null),
+    prisma.review.aggregate({ where: { contentId, isHidden: false }, _avg: { rating: true }, _count: { _all: true } }),
+    prisma.review.groupBy({ by: ["rating"], where: { contentId, isHidden: false }, _count: { _all: true } }),
+    prisma.message.findMany({ where: { contentId, parentId: null, isHidden: false }, orderBy: discussionSort === "popular" ? [{ likes: { _count: "desc" } }, { createdAt: "desc" }] : [{ createdAt: discussionSort === "oldest" ? "asc" : "desc" }], take: 30, include: {
+      _count: { select: { likes: true } },
+      likes: userId ? { where: { userId }, select: { id: true } } : { where: { userId: "" }, select: { id: true } },
+      replies: { where: { isHidden: false }, orderBy: { createdAt: "asc" }, take: 8, include: { _count: { select: { likes: true } }, likes: userId ? { where: { userId }, select: { id: true } } : { where: { userId: "" }, select: { id: true } } } },
+    } }),
+  ]);
+  const profileIds = [...new Set([...reviews.map((item) => item.userId), ...messages.flatMap((item) => [item.userId, ...item.replies.map((reply) => reply.userId)])])];
+  const profiles = await prisma.profile.findMany({ where: { userId: { in: profileIds } }, select: { userId: true, username: true, displayName: true, avatarUrl: true, isPublic: true } });
+  const byUser = new Map(profiles.map((profile) => [profile.userId, profile]));
+  const reviewRows = distribution.reduce((sum, row) => sum + row._count._all, 0);
+  return { reviews, ownReview, readingStatus, stats, distribution, messages, byUser, reviewRows };
+}
+
+function CommunityUnavailable() {
+  return <section className="editorial-section mt-8 rounded-2xl bg-paper p-5"><p className="eyebrow mb-2">CỘNG ĐỒNG</p><h2 className="font-semibold">Phần đánh giá và thảo luận đang bận</h2><p className="mt-1 text-sm text-ink-muted">Thông tin tác phẩm vẫn hiển thị. Hãy tải lại sau để xem hoạt động cộng đồng.</p></section>;
 }
 
 function Avatar({ src, name, small = false }: { src?: string | null; name: string; small?: boolean }) {

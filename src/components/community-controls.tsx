@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import { BookOpen, Check, Heart, MessageCircle, Send, Star, Trash2 } from "lucide-react";
 import { addComment, deleteComment, deleteReview, editComment, reportCommunityItem, saveReadingStatus, saveReview, toggleCommentLike } from "@/app/actions/community";
 import { deleteReadingStatus } from "@/app/actions/community";
@@ -94,4 +95,18 @@ export function ReportReviewButton({ reviewId, owner, signedIn }: { reviewId: st
   }
   if (!signedIn || owner) return null;
   return <details className="relative mt-2"><summary className="w-fit cursor-pointer text-xs text-ink-muted hover:text-danger">Báo cáo đánh giá</summary><form onSubmit={report} className="mt-2 max-w-sm space-y-2 rounded-xl border border-line bg-paper p-3"><label className="block text-xs font-medium">Lý do<textarea name="reason" required maxLength={1000} rows={2} className="field mt-1 bg-surface" /></label><button disabled={pending} className="button-secondary !min-h-8 !px-3 !py-1.5 text-xs">Gửi</button>{message && <p role="status" className="text-xs text-ink-muted">{message}</p>}</form></details>;
+}
+
+export function DiscussionSortSelect({ contentId, value }: { contentId: string; value: string }) {
+  const router = useRouter();
+  return <select
+    aria-label="Sắp xếp thảo luận"
+    value={value}
+    onChange={(event) => router.push(`/contents/${contentId}?discussion=${event.target.value}#discussion`)}
+    className="field min-h-9 w-auto py-1.5 text-xs"
+  >
+    <option value="newest">Mới nhất</option>
+    <option value="oldest">Cũ nhất</option>
+    <option value="popular">Nhiều lượt thích</option>
+  </select>;
 }
